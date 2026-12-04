@@ -192,6 +192,11 @@ namespace BattleArenaServer
                 //    예제 F(TickLoop) 의 루프와 같은 구조입니다.
                 // ═══════════════════════════════════════════════
 
+                IntakeInputs();
+                StepPlayers(sessions);
+                if (_tick % SPAWN_TICKS == 0) SpawnItem();
+                await CheckPickupsAsync(sessions);
+                await BroadcastAsync(sessions);
             }
         }
 
@@ -245,6 +250,20 @@ namespace BattleArenaServer
                 //    그건 TODO 5 의 걸음 쿨타임이 막습니다.
                 // ═══════════════════════════════════════════════
 
+                if ((s.UdpEndPoint != null && !s.UdpEndPoint.Equals(cmd.From)) ||
+                    cmd.Seq <= s.LastSeq ||
+                    cmd.Dx is < -1 or > 1 || cmd.Dy is < -1 or > 1)
+                {
+                    _rejectCount++;
+                    continue;
+                }
+
+                if (s.UdpEndPoint == null)
+                {
+                    s.UdpEndPoint = cmd.From;
+                    Console.WriteLine($"[UDP] {s.Nickname} 주소 등록 : {cmd.From}");
+                }
+                s.LastSeq = cmd.Seq;
 
                 // ═══════════════════════════════════════════════
                 //  TODO 4 — 검사를 통과한 입력을 이 사람의 줄에 세우세요   ★★
@@ -278,6 +297,17 @@ namespace BattleArenaServer
                 //    조금 쌓아둬야 울렁임을 흡수해서 안 끊깁니다.
                 // ═══════════════════════════════════════════════
 
+                if (!_pending.TryGetValue(s.PlayerId, out var queue))
+                {
+                    queue = new Queue<InputCommand>();
+                    _pending.Add(s.PlayerId, queue);
+                }
+                if (queue.Count >= MAX_PENDING)
+                {
+                    queue.Dequeue();
+                    _dropCount++;
+                }
+                queue.Enqueue(cmd);
             }
         }
 
@@ -334,6 +364,14 @@ namespace BattleArenaServer
                 //  같은 구조가 들어 있습니다.
                 // ═══════════════════════════════════════════════
 
+                if (_tick < s.NextStepTick) continue;
+                if (!_pending.TryGetValue(s.PlayerId, out var queue) ||
+                    !queue.TryDequeue(out var cmd)) continue;
+
+                s.NextStepTick = _tick + STEP_TICKS;
+                s.X = Math.Clamp(s.X + cmd.Dx, 0, MAP_W - 1);
+                s.Y = Math.Clamp(s.Y + cmd.Dy, 0, MAP_H - 1);
+                s.AckSeq = cmd.Seq;
             }
 
             // 나간 사람의 줄 치우기
@@ -373,6 +411,15 @@ namespace BattleArenaServer
             //      주장할 수 있습니다.
             // ═══════════════════════════════════════════════
 
+            if (_items.Count >= MAX_ITEMS) return;
+
+            int id = ++_nextItemId;
+            _items.Add(id, new Item
+            {
+                Id = id,
+                X = _rng.Next(MAP_W),
+                Y = _rng.Next(MAP_H)
+            });
         }
 
         private async Task CheckPickupsAsync(List<ClientSession> sessions)
@@ -407,6 +454,19 @@ namespace BattleArenaServer
             //      아래 코드가 "먼저 찾은 사람이 가져간다" 로 해결합니다.
             // ═══════════════════════════════════════════════
 
+            foreach (var s in sessions)
+            {
+                if (s.UdpEndPoint == null) continue;
+
+                foreach (var item in _items.Values)
+                {
+                    if (Math.Abs(item.X - s.X) > PICK_RANGE ||
+                        Math.Abs(item.Y - s.Y) > PICK_RANGE) continue;
+
+                    taken.Add((s, item));
+                    break;
+                }
+            }
 
             // ★ 먼저 찾은 사람이 가져갑니다.
             //   틱 루프가 혼자 돌기 때문에 순서가 확정됩니다.

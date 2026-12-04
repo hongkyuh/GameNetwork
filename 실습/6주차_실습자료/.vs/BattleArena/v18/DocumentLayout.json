@@ -1,12 +1,37 @@
 {
   "Version": 1,
   "WorkspaceRootPath": "C:\\UnivProjects\\GameNetwork\\\uC2E4\uC2B5\\6\uC8FC\uCC28_\uC2E4\uC2B5\uC790\uB8CC\\",
-  "Documents": [],
+  "Documents": [
+    {
+      "AbsoluteMoniker": "D:0:0:{ADAECDAF-498E-49FD-BA36-6E2FEB70DAF6}|BattleArenaServer\\BattleArenaServer.csproj|c:\\univprojects\\gamenetwork\\\uC2E4\uC2B5\\6\uC8FC\uCC28_\uC2E4\uC2B5\uC790\uB8CC\\battlearenaserver\\battlearenaserver.csproj||{FA3CD31E-987B-443A-9B81-186104E8DAC1}|",
+      "RelativeMoniker": "D:0:0:{ADAECDAF-498E-49FD-BA36-6E2FEB70DAF6}|BattleArenaServer\\BattleArenaServer.csproj|solutionrelative:battlearenaserver\\battlearenaserver.csproj||{FA3CD31E-987B-443A-9B81-186104E8DAC1}|"
+    }
+  ],
   "DocumentGroupContainers": [
     {
       "Orientation": 0,
       "VerticalTabListWidth": 256,
-      "DocumentGroups": []
+      "DocumentGroups": [
+        {
+          "DockedWidth": 200,
+          "SelectedChildIndex": 0,
+          "Children": [
+            {
+              "$type": "Document",
+              "DocumentIndex": 0,
+              "Title": "BattleArenaServer",
+              "DocumentMoniker": "C:\\UnivProjects\\GameNetwork\\\uC2E4\uC2B5\\6\uC8FC\uCC28_\uC2E4\uC2B5\uC790\uB8CC\\BattleArenaServer\\BattleArenaServer.csproj",
+              "RelativeDocumentMoniker": "BattleArenaServer\\BattleArenaServer.csproj",
+              "ToolTip": "C:\\UnivProjects\\GameNetwork\\\uC2E4\uC2B5\\6\uC8FC\uCC28_\uC2E4\uC2B5\uC790\uB8CC\\BattleArenaServer\\BattleArenaServer.csproj",
+              "RelativeToolTip": "BattleArenaServer\\BattleArenaServer.csproj",
+              "ViewState": "AgIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+              "Icon": "ae27a6b0-e345-4288-96df-5eaf394ee369.000758|",
+              "WhenOpened": "2026-12-04T01:48:49.014Z",
+              "EditorCaption": ""
+            }
+          ]
+        }
+      ]
     }
   ]
 }

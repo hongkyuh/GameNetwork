@@ -11,7 +11,7 @@ namespace BattleArenaServer
     /// 클라이언트가 보낸 조작 하나
     ///
     /// 좌표가 아니라 방향입니다.
-    /// 좌표는 서버가 계산합니다. (GameLoop.ProcessInputs)
+    /// GameLoop.StepPlayers에서 플레이어의 좌표를 갱신합니다.
     /// </summary>
     public struct InputCommand
     {
@@ -139,6 +139,14 @@ namespace BattleArenaServer
             //    나중에 "정말 그 사람이 보냈나" 를 확인할 수 없습니다.
             // ═══════════════════════════════════════════════
 
+            Inputs.Enqueue(new InputCommand
+            {
+                PlayerId = playerId,
+                Seq = seq,
+                Dx = dx,
+                Dy = dy,
+                From = from
+            });
         }
 
         // ═══════════════════════════════════════
