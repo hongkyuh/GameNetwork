@@ -1,0 +1,275 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading.Channels;
+
+namespace AnimalFighter;
+
+internal sealed class GameServer(int required, string map, ResultStore store)
+{
+    private sealed class Room(int id)
+    {
+        public int Id { get; } = id;
+        public List<Client> Members { get; } = [];
+        public Match? Game;
+    }
+
+    private sealed class Client(int id, TcpClient tcp)
+    {
+        public int Id { get; } = id;
+        public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        public TcpClient Tcp { get; } = tcp;
+        public string Name = "";
+        public Room? Room;
+        public bool Ready;
+        public IPEndPoint? Endpoint;
+        public int LastSequence = -1;
+        public Channel<byte[]> Outbox { get; } = Channel.CreateBounded<byte[]>(64);
+
+        public void Send(byte[] packet)
+        {
+            if (!Outbox.Writer.TryWrite(packet)) Tcp.Dispose();
+        }
+    }
+
+    private readonly object gate = new();
+    private readonly Dictionary<int, Client> clients = [];
+    private readonly List<Room> rooms = [];
+    private readonly Channel<Match> completed = Channel.CreateUnbounded<Match>();
+    private int nextClient, nextRoom;
+
+    public async Task RunAsync(IPAddress bind, int tcpPort, int udpPort, CancellationToken stop)
+    {
+        using var running = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var udp = new UdpClient(new IPEndPoint(bind, udpPort));
+        var listener = new TcpListener(bind, tcpPort);
+        listener.Start();
+        Console.WriteLine($"애니멀 파이터 | TCP {tcpPort}, UDP {udpPort} | {required}명 준비 | {map}");
+        var saves = SaveResultsAsync();
+        var loops = new[] { AcceptAsync(listener, running.Token), ReceiveInputsAsync(udp, running.Token), TickAsync(udp, running.Token) };
+        try
+        {
+            var ended = await Task.WhenAny(loops);
+            await ended;
+        }
+        catch (OperationCanceledException) when (running.IsCancellationRequested) { }
+        finally
+        {
+            running.Cancel();
+            listener.Stop();
+            lock (gate)
+                foreach (var peer in clients.Values) peer.Tcp.Dispose();
+            try { await Task.WhenAll(loops); }
+            catch (OperationCanceledException) when (running.IsCancellationRequested) { }
+            finally
+            {
+                completed.Writer.TryComplete();
+                await saves;
+            }
+        }
+    }
+
+    private async Task AcceptAsync(TcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var tcp = await listener.AcceptTcpClientAsync(ct);
+            tcp.NoDelay = true;
+            var peer = new Client(++nextClient, tcp);
+            lock (gate) clients.Add(peer.Id, peer);
+            _ = ServeAsync(peer, ct);
+        }
+    }
+
+    private async Task ServeAsync(Client peer, CancellationToken ct)
+    {
+        Task writer = Task.CompletedTask;
+        try
+        {
+            var stream = peer.Tcp.GetStream();
+            writer = WriteAsync(peer, stream, ct);
+            while (!ct.IsCancellationRequested)
+            {
+                var packet = await PacketHelper.ReceiveAsync(stream, ct);
+                if (packet == null) break;
+                lock (gate) HandleRequest(peer, packet);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException or JsonException or OperationCanceledException) { }
+        finally
+        {
+            peer.Outbox.Writer.TryComplete();
+            peer.Tcp.Dispose();
+            lock (gate) Leave(peer);
+            await writer;
+        }
+    }
+
+    private static async Task WriteAsync(Client peer, NetworkStream stream, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var packet in peer.Outbox.Reader.ReadAllAsync(ct))
+                await stream.WriteAsync(packet, ct);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException or OperationCanceledException)
+        {
+            peer.Tcp.Dispose();
+        }
+    }
+
+    private void HandleRequest(Client peer, Wire packet)
+    {
+        if (packet.Type == "join" && peer.Room == null)
+        {
+            var name = (packet.Name ?? "").Trim();
+            if (name.Length is < 1 or > 20 || name.Any(char.IsControl))
+            {
+                Error(peer, "닉네임은 1~20자로 입력해 주세요.");
+                return;
+            }
+            if (clients.Values.Any(other => string.Equals(other.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                Error(peer, "이미 접속 중인 닉네임입니다.");
+                return;
+            }
+            var room = rooms.FirstOrDefault(r => r.Game == null && r.Members.Count < required);
+            if (room == null)
+            {
+                room = new Room(++nextRoom);
+                rooms.Add(room);
+            }
+            peer.Name = name;
+            peer.Room = room;
+            room.Members.Add(peer);
+            peer.Send(PacketHelper.Frame(new { Type = "welcome", peer.Id, peer.Token }));
+            RoomState(room);
+            return;
+        }
+        if (packet.Type != "ready" || peer.Room is not { Game: null } waiting) return;
+        if (peer.Ready == packet.Ready) return;
+        peer.Ready = packet.Ready;
+        RoomState(waiting);
+        if (waiting.Members.Count != required || !waiting.Members.All(p => p.Ready)) return;
+
+        var match = new Match(Guid.NewGuid().ToString("N"), waiting.Members.Select(p => (p.Id, p.Name)).ToList(), map);
+        waiting.Game = match;
+        foreach (var member in waiting.Members)
+        {
+            member.Endpoint = null;
+            member.LastSequence = -1;
+        }
+        Broadcast(waiting, new { Type = "start", RoomId = waiting.Id, match.MatchId, match.MapId, match.Tick, match.Remaining, match.Players, match.SafeRadius });
+        Console.WriteLine($"[시작] 방 {waiting.Id}, {match.MatchId}, {waiting.Members.Count}명");
+    }
+
+    private void Leave(Client peer)
+    {
+        clients.Remove(peer.Id);
+        if (peer.Room is not { } room) return;
+        room.Members.Remove(peer);
+        if (room.Game != null)
+        {
+            // 시작 명단은 Match가 보관한다. 접속을 끊은 사람도 결과에 남는다.
+            room.Game.Disconnect(peer.Id);
+        }
+        else if (room.Members.Count == 0) rooms.Remove(room);
+        else
+        {
+            foreach (var member in room.Members) member.Ready = false;
+            RoomState(room);
+        }
+    }
+
+    private void RoomState(Room room) => Broadcast(room, new
+    {
+        Type = "room", RoomId = room.Id, Required = required, MapId = map, HostId = room.Members[0].Id,
+        Players = room.Members.Select(p => new { p.Id, p.Name, p.Ready }).ToArray()
+    });
+
+    private static void Error(Client peer, string message) =>
+        peer.Send(PacketHelper.Frame(new { Type = "error", Message = message }));
+
+    private static void Broadcast(Room room, object message)
+    {
+        var frame = PacketHelper.Frame(message);
+        foreach (var peer in room.Members) peer.Send(frame);
+    }
+
+    private async Task ReceiveInputsAsync(UdpClient udp, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            UdpReceiveResult input;
+            try { input = await udp.ReceiveAsync(ct); }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset) { continue; }
+            if (input.Buffer.Length > 2048) continue;
+            Wire? packet;
+            try { packet = JsonSerializer.Deserialize<Wire>(input.Buffer, PacketHelper.Json); }
+            catch (JsonException) { continue; }
+            if (packet?.Type != "input") continue;
+            lock (gate)
+            {
+                if (!clients.TryGetValue(packet.Id, out var peer) || peer.Token != packet.Token ||
+                    peer.Room?.Game is not { } game || packet.MatchId != game.MatchId || packet.Seq <= peer.LastSequence) continue;
+                peer.Endpoint = input.RemoteEndPoint;
+                peer.LastSequence = packet.Seq;
+                game.Input(peer.Id, packet.Seq, Math.Sign(packet.Dx), Math.Sign(packet.Dy), packet.Fire);
+            }
+        }
+    }
+
+    private async Task TickAsync(UdpClient udp, CancellationToken ct)
+    {
+        using var clock = new PeriodicTimer(TimeSpan.FromSeconds(1d / 30));
+        while (await clock.WaitForNextTickAsync(ct))
+        {
+            var snapshots = new List<(byte[] Data, IPEndPoint Endpoint)>();
+            lock (gate)
+            {
+                foreach (var room in rooms.ToArray())
+                {
+                    if (room.Game is not { } game) continue;
+                    game.Step();
+                    if (game.Finished)
+                    {
+                        Finish(room, game);
+                        continue;
+                    }
+                    var data = JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        Type = "state", game.MatchId, game.MapId, game.Tick, game.Remaining, game.Sudden, game.SafeRadius, game.Players, game.Bullets
+                    }, PacketHelper.Json);
+                    foreach (var peer in room.Members)
+                        if (peer.Endpoint != null) snapshots.Add((data, peer.Endpoint));
+                }
+            }
+            foreach (var (data, endpoint) in snapshots)
+            {
+                try { await udp.SendAsync(data.AsMemory(), endpoint, ct); }
+                catch (SocketException) { }
+            }
+        }
+    }
+
+    private void Finish(Room room, Match game)
+    {
+        completed.Writer.TryWrite(game);
+        Broadcast(room, new { Type = "end", game.MatchId, game.Outcome, game.Results });
+        Console.WriteLine($"[종료] 방 {room.Id}, {game.MatchId}, {game.Outcome}");
+        room.Game = null;
+        foreach (var peer in room.Members) peer.Ready = false;
+        if (room.Members.Count == 0) rooms.Remove(room);
+        else RoomState(room);
+    }
+
+    private async Task SaveResultsAsync()
+    {
+        await foreach (var game in completed.Reader.ReadAllAsync())
+        {
+            try { await store.SaveAsync(game.MatchId, game.MapId, game.Outcome, game.Results); }
+            catch (Exception ex) { Console.Error.WriteLine($"[전적 저장 실패] {game.MatchId}: {ex.Message}"); }
+        }
+    }
+}

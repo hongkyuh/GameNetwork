@@ -1,0 +1,3 @@
+{
+  "MySql": "Server=localhost;Port=3306;Database=animal_fighter;User ID=animal_fighter;Password=;Connection Timeout=3"
+}
