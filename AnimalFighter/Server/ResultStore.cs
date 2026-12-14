@@ -102,12 +102,13 @@ internal sealed class ResultStore
         foreach (var player in match.Results)
         {
             using var result = new MySqlCommand("""
-                INSERT INTO match_results (match_id, player_id, nickname, placement, kills, remaining_hp, points, disconnected)
-                VALUES (@id, @player, @name, @rank, @kills, @hp, @points, @left)
+                INSERT INTO match_results (match_id, player_id, nickname, character_id, placement, kills, remaining_hp, points, disconnected)
+                VALUES (@id, @player, @name, @character, @rank, @kills, @hp, @points, @left)
                 """, db, tx);
             result.Parameters.AddWithValue("@id", match.MatchId);
             result.Parameters.AddWithValue("@player", player.Id);
             result.Parameters.AddWithValue("@name", player.Name);
+            result.Parameters.AddWithValue("@character", player.Character);
             result.Parameters.AddWithValue("@rank", player.Rank);
             result.Parameters.AddWithValue("@kills", player.Kills);
             result.Parameters.AddWithValue("@hp", player.Hp);
