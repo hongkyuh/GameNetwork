@@ -21,6 +21,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
         public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         public TcpClient Tcp { get; } = tcp;
         public string Name = "";
+        public string Character = "fox";
         public Room? Room;
         public bool Ready;
         public IPEndPoint? Endpoint;
@@ -147,13 +148,31 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
             RoomState(room);
             return;
         }
-        if (packet.Type != "ready" || peer.Room is not { Game: null } waiting) return;
+        if (peer.Room is not { Game: null } waiting) return;
+        if (packet.Type == "select")
+        {
+            if (peer.Ready)
+            {
+                Error(peer, "준비를 취소한 뒤 캐릭터를 바꿀 수 있습니다.");
+                return;
+            }
+            if (!Match.IsCharacter(packet.Character))
+            {
+                Error(peer, "선택할 수 없는 캐릭터입니다.");
+                return;
+            }
+            peer.Character = packet.Character;
+            RoomState(waiting);
+            return;
+        }
+        if (packet.Type != "ready") return;
         if (peer.Ready == packet.Ready) return;
         peer.Ready = packet.Ready;
         RoomState(waiting);
         if (waiting.Members.Count < minimumPlayers || !waiting.Members.All(p => p.Ready)) return;
 
-        var match = new Match(Guid.NewGuid().ToString("N"), waiting.Members.Select(p => (p.Id, p.Name)).ToList(), map);
+        var roster = waiting.Members.Select(p => (p.Id, p.Name, p.Character)).ToList();
+        var match = new Match(Guid.NewGuid().ToString("N"), roster, map);
         waiting.Game = match;
         foreach (var member in waiting.Members)
         {
@@ -189,7 +208,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
     private void RoomState(Room room) => Broadcast(room, new
     {
         Type = "room", RoomId = room.Id, Required = minimumPlayers, Capacity = roomCapacity, MapId = map, HostId = room.Members[0].Id,
-        Players = room.Members.Select(p => new { p.Id, p.Name, p.Ready }).ToArray()
+        Players = room.Members.Select(p => new { p.Id, p.Name, p.Character, p.Ready }).ToArray()
     });
 
     private static void Error(Client peer, string message) =>

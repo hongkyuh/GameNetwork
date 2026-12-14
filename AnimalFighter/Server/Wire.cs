@@ -4,9 +4,10 @@ public sealed class PlayerView
 {
     public int Id, Hp, Dx, Dy;
     public int SpeedTicks, RapidTicks, LargeTicks;
+    public string Character = "fox";
     public string Name = "";
     public float X, Y;
-    public bool Alive, Ready;
+    public bool Alive, Ready, Guarded;
 }
 
 public sealed class BulletView
@@ -29,6 +30,7 @@ public sealed class HitEvent
 public sealed class ResultView
 {
     public int Id, Rank, Kills, Hp, Points;
+    public string Character = "fox";
     public string Name = "";
     public bool Left;
 }
@@ -36,6 +38,7 @@ public sealed class ResultView
 // Unity의 JsonUtility와 서버가 같은 필드 이름을 사용한다.
 public sealed class Wire
 {
+    public string Character = "";
     public string Type = "", Name = "", Token = "", MatchId = "", MapId = "";
     public string Outcome = "", Message = "";
     public int Id, Required, Seq, Dx, Dy, Tick, Remaining;

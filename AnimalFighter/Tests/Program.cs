@@ -4,6 +4,51 @@ var players = new[] { (1, "토끼"), (2, "여우") };
 const int minute = 60 * Match.TicksPerSecond;
 const int buffDuration = 5 * Match.TicksPerSecond;
 
+var roster = new[] { (1, "빨강", "fox"), (2, "파랑", "rabbit"), (3, "초록", "turtle"), (4, "보라", "raccoon") };
+var animals = new Match("four", roster);
+animals.Input(1, 1, 0, 0, true);
+animals.Input(2, 1, 0, 0, true);
+animals.Step();
+Check(animals.Bullets.Count == 2 && Math.Abs(animals.Bullets[0].Y + 3 - .44f) < .001f
+    && Math.Abs(animals.Bullets[1].Y + 3 - .4f) < .001f, "여우의 탄속은 다른 캐릭터보다 10% 빠름");
+animals.Input(1, 2, 1, 0, false);
+animals.Input(2, 2, -1, 0, false);
+Advance(animals, Match.TicksPerSecond);
+Check(Math.Abs(animals.Players[0].X + 2) < .001f && Math.Abs(animals.Players[1].X - 1.6f) < .001f,
+    "토끼는 1초 동안 4.4칸 이동");
+animals.Disconnect(2);
+animals.Disconnect(3);
+animals.Disconnect(4);
+animals.Step();
+Check(roster.All(entry => animals.Results.Single(row => row.Id == entry.Item1).Character == entry.Item3),
+    "도중에 나간 플레이어도 선택한 캐릭터로 기록");
+
+var shell = new Match("shell", new[] { (1, "공격", "fox"), (2, "방어", "turtle") });
+Advance(shell, Match.TicksPerSecond - 1);
+Check(!shell.Players[1].Guarded, "거북은 1초 미만 대기 시 방어하지 않음");
+shell.Step();
+Check(shell.Players[1].Guarded, "거북은 이동과 사격을 1초 쉬면 방어");
+shell.Input(1, 1, 1, 0, true);
+shell.Step();
+shell.Input(1, 2, 0, 0, true);
+Advance(shell, 40);
+Check(shell.Players[1].Hp == 70 && !shell.Players[1].Guarded, "등껍질은 두 발 중 한 발의 피해만 10 감소");
+shell.Input(1, 3, 0, 0, false);
+Advance(shell, 90);
+Check(shell.Players[1].Guarded, "피격 후 다시 멈추면 등껍질 재충전");
+shell.Input(2, 1, 0, 0, true);
+shell.Step();
+Check(!shell.Players[1].Guarded, "거북이 사격하면 방어 해제");
+
+var reach = new Match("reach", new[] { (1, "너구리", "raccoon"), (2, "여우", "fox") });
+reach.TryPlaceItem("speed", new(-4.4f, -3));
+reach.TryPlaceItem("rapid", new(4.4f, -3));
+reach.Input(1, 1, 1, 0, false);
+reach.Input(2, 1, -1, 0, false);
+Advance(reach, 2);
+Check(reach.Players[0].SpeedTicks == buffDuration && reach.Players[1].RapidTicks == 0
+    && reach.Items.Count == 1, "같은 거리에서 너구리만 1.4칸 이내의 아이템을 획득");
+
 var cover = new Match("cover", players);
 cover.Input(1, 1, 0, 1, false);
 Advance(cover, 11);

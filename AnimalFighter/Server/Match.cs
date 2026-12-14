@@ -27,6 +27,10 @@ public sealed class Match
         public int SpeedUntil, RapidUntil, LargeUntil;
         public float LastShot = -30;
         public string Name = "";
+        public string Character = "fox";
+        public int RestTicks;
+        public bool Guarded => Alive && Character == "turtle" && RestTicks >= TicksPerSecond;
+        public float Reach => Character == "raccoon" ? PickupRange * 2 : PickupRange;
         public Vector2 Position, Move, Facing = Vector2.UnitY;
         public bool FireHeld, FirePressed, Leaving, Left;
         public bool Alive => OutTick < 0;
@@ -66,6 +70,7 @@ public sealed class Match
     public List<PlayerView> Players => fighters.Values.Select(p => new PlayerView
     {
         Id = p.Id, Name = p.Name, X = p.Position.X, Y = p.Position.Y,
+        Character = p.Character, Guarded = p.Guarded,
         Hp = p.Hp, Alive = p.Alive, Ready = true, Dx = (int)p.Facing.X, Dy = (int)p.Facing.Y,
         SpeedTicks = p.Alive ? Math.Max(0, p.SpeedUntil - Tick) : 0,
         RapidTicks = p.Alive ? Math.Max(0, p.RapidUntil - Tick) : 0,
@@ -77,7 +82,12 @@ public sealed class Match
         Id = s.Id, X = s.Position.X, Y = s.Position.Y, Radius = s.Radius
     }).ToList();
 
+    public static bool IsCharacter(string id) => id is "fox" or "rabbit" or "turtle" or "raccoon";
+
     public Match(string matchId, IReadOnlyList<(int Id, string Name)> roster, string mapId = "plain")
+        : this(matchId, roster.Select(p => (p.Id, p.Name, "fox")).ToArray(), mapId) { }
+
+    public Match(string matchId, IReadOnlyList<(int Id, string Name, string Character)> roster, string mapId = "plain")
     {
         if (roster.Count is < 2 or > 4)
             throw new ArgumentOutOfRangeException(nameof(roster));
@@ -85,8 +95,9 @@ public sealed class Match
         MapId = mapId is "zone" or "magnetic" ? "zone" : "plain";
         for (int i = 0; i < roster.Count; i++)
         {
-            var (id, name) = roster[i];
-            fighters.Add(id, new Fighter { Id = id, Name = name, Position = Starts[i] });
+            var (id, name, character) = roster[i];
+            if (!IsCharacter(character)) throw new ArgumentException("등록되지 않은 캐릭터입니다.", nameof(roster));
+            fighters.Add(id, new Fighter { Id = id, Name = name, Character = character, Position = Starts[i] });
         }
     }
 
@@ -126,7 +137,13 @@ public sealed class Match
             if (p.Move != Vector2.Zero)
             {
                 float speed = Tick <= p.SpeedUntil ? 5f : 4f;
+                if (p.Character == "rabbit") speed *= 1.1f;
                 p.Position = Move(p.Position, Vector2.Normalize(p.Move) * (speed / TicksPerSecond));
+            }
+            if (p.Character == "turtle")
+            {
+                bool resting = p.Move == Vector2.Zero && !p.FireHeld && !p.FirePressed;
+                p.RestTicks = resting ? p.RestTicks + 1 : 0;
             }
         }
         CollectItems();
@@ -178,7 +195,8 @@ public sealed class Match
         if (Obstacles.Any(box => Math.Abs(position.X - box.X) < box.Size / 2 + .5f
                              && Math.Abs(position.Y - box.Y) < box.Size / 2 + .5f)) return false;
         if (items.Any(item => Vector2.DistanceSquared(new(item.X, item.Y), position) < 1.44f)) return false;
-        if (fighters.Values.Any(p => p.Alive && Vector2.DistanceSquared(p.Position, position) < 1)) return false;
+        if (fighters.Values.Any(p => p.Alive &&
+            Vector2.DistanceSquared(p.Position, position) <= Math.Max(1f, p.Reach * p.Reach))) return false;
         items.Add(new Pickup(++nextItemId, kind, position.X, position.Y));
         return true;
     }
@@ -190,11 +208,12 @@ public sealed class Match
             var item = items[i];
             var position = new Vector2(item.X, item.Y);
             Fighter? receiver = null;
-            float nearest = PickupRange * PickupRange;
+            float nearest = float.PositiveInfinity;
             foreach (var p in fighters.Values)
             {
                 if (!p.Alive || (item.Kind == "heal" && p.Hp == 100)) continue;
                 float distance = Vector2.DistanceSquared(p.Position, position);
+                if (distance > p.Reach * p.Reach) continue;
                 if (distance > nearest || (distance == nearest && receiver != null && p.Id > receiver.Id)) continue;
                 nearest = distance;
                 receiver = p;
@@ -267,10 +286,11 @@ public sealed class Match
 
     private void StepShots()
     {
-        float travel = (Sudden ? 18f : 12f) / TicksPerSecond;
+        float baseTravel = (Sudden ? 18f : 12f) / TicksPerSecond;
         for (int i = shots.Count - 1; i >= 0; i--)
         {
             var s = shots[i];
+            float travel = fighters[s.Owner].Character == "fox" ? baseTravel * 1.1f : baseTravel;
             Fighter? hit = null;
             float nearest = DistanceToCover(s, travel);
             float hitRadius = PlayerRadius + s.Radius;
@@ -311,6 +331,12 @@ public sealed class Match
         {
             if (!p.Alive) continue;
             int damage = p.Hits.Values.Sum();
+            // 한 틱에 여러 발이 맞아도 등껍질은 한 발에만 적용한다.
+            if (p.Guarded && damage > 0)
+            {
+                damage -= 10;
+                p.RestTicks = 0;
+            }
             bool killedByShot = damage >= p.Hp;
             if (radius >= 0 && Tick % TicksPerSecond == 0 && p.Position.LengthSquared() > radius * radius)
                 damage += 5;
@@ -352,7 +378,7 @@ public sealed class Match
             int bonus = Outcome == "WIN" && rank == 1 ? 30 : 0;
             Results.Add(new ResultView
             {
-                Id = p.Id, Name = p.Name, Rank = allLeft ? 0 : rank,
+                Id = p.Id, Name = p.Name, Character = p.Character, Rank = allLeft ? 0 : rank,
                 Kills = p.Kills, Hp = p.Hp, Left = p.Left,
                 Points = p.Left || allLeft ? 0 : 10 * p.Kills + bonus
             });
