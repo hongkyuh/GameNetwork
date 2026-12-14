@@ -2,6 +2,10 @@
 
 ## 홍규현 22220965
 
+## 기말 프로젝트
+
+[애니멀 파이터 실행 방법과 소스](AnimalFighter/README.md) · [게임 기획표](Animal_Fighter_Game_Plan.png)
+
 ## 👥 4조 구성원
 
 | 이름 | 이메일 | 깃허브링크 |
@@ -12,7 +16,7 @@
 | **홍규현** | `hongkyuh75@gmail.com` | `https://github.com/hongkyuh/GameNetwork.git` |
 
 
-# 📡 애니멀 파이터 핵심 패킷 정의서
+# 📡 애니멀 파이터 핵심 패킷 초기 설계
 
 강의계획서의 프로토콜 분리(TCP/UDP 하이브리드), 서버 권위(Server Authority) 검증, DB/Redis 연동을 고려한 핵심 패킷 10종 규격입니다.
 
