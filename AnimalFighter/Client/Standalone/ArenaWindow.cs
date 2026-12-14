@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Media;
 
 namespace AnimalFighter.Client;
 
@@ -45,6 +46,8 @@ sealed class ArenaWindow : Form
     readonly Bitmap[] foxes = Coats.Select(CreateFox).ToArray();
     readonly Bitmap hitFox = CreateFox(Color.FromArgb(255, 246, 196));
     readonly CombatFeedback feedback = new CombatFeedback();
+    readonly Stream hitAudio = typeof(ArenaWindow).Assembly.GetManifestResourceStream("AnimalFighter.Hit.wav");
+    readonly SoundPlayer hitSound;
     readonly StringFormat center = new()
     {
         Alignment = StringAlignment.Center,
@@ -80,6 +83,8 @@ sealed class ArenaWindow : Form
 
     public ArenaWindow(string[] args)
     {
+        if (hitAudio != null)
+            hitSound = new SoundPlayer(hitAudio);
         string Arg(string key, string fallback)
         {
             int i = Array.IndexOf(args, key);
@@ -346,6 +351,8 @@ sealed class ArenaWindow : Form
                     double received = Now;
                     foreach (var hit in p.Hits)
                         feedback.Hit(hit, received);
+                    if (ContainsFocus && p.Hits.Length > 0)
+                        PlayHitSound();
                     Invalidate();
                 }
                 return;
@@ -386,6 +393,16 @@ sealed class ArenaWindow : Form
         }
 
         LayoutScreen();
+    }
+
+    void PlayHitSound()
+    {
+        try { hitSound?.Play(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+        {
+            // 오디오 출력에 실패해도 경기와 화면 갱신은 계속한다.
+            Debug.WriteLine(ex.Message);
+        }
     }
 
     static Bitmap CreateFox(Color coat)
@@ -671,6 +688,8 @@ sealed class ArenaWindow : Form
             connection?.Dispose();
             terrain.Dispose();
             hitFox.Dispose();
+            hitSound?.Dispose();
+            hitAudio?.Dispose();
             foreach (var fox in foxes)
                 fox.Dispose();
             foreach (var face in fonts.Values)

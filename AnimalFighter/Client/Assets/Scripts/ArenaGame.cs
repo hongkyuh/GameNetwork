@@ -32,6 +32,7 @@ namespace AnimalFighter.Client
         readonly Dictionary<int, Vector2> positions = new Dictionary<int, Vector2>();
         readonly Rect field = new Rect(64, 86, 832, 499);
         Texture2D grass, hitFox;
+        AudioSource hitAudio;
         readonly Texture2D[] foxes = new Texture2D[4];
         GUIStyle label, edit;
         Font font;
@@ -56,6 +57,12 @@ namespace AnimalFighter.Client
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = Night;
             camera.cullingMask = 0;
+            if (FindAnyObjectByType<AudioListener>() == null)
+                gameObject.AddComponent<AudioListener>();
+            hitAudio = gameObject.AddComponent<AudioSource>();
+            hitAudio.playOnAwake = false;
+            hitAudio.volume = .65f;
+            hitAudio.clip = Resources.Load<AudioClip>("Hit");
             nickname = Arg("-nick", "여우" + Guid.NewGuid().ToString("N").Substring(0, 4));
             host = Arg("-host", "127.0.0.1");
             if (!int.TryParse(Arg("-tcp", "7777"), out tcpPort))
@@ -194,9 +201,11 @@ namespace AnimalFighter.Client
                     break;
                 case "hit":
                     if (packet.MatchId != matchId || page != Page.Play || resultAt >= 0 ||
-                        packet.Tick <= lastHitTick || packet.Hits == null)
+                        packet.Tick <= lastHitTick || packet.Hits == null || packet.Hits.Length == 0)
                         return;
                     lastHitTick = packet.Tick;
+                    if (Application.isFocused && hitAudio.clip != null)
+                        hitAudio.Play();
                     foreach (var hit in packet.Hits)
                     {
                         feedback.Hit(hit, Time.unscaledTime);
