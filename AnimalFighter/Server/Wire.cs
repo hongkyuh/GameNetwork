@@ -1,0 +1,35 @@
+namespace AnimalFighter;
+
+public sealed class PlayerView
+{
+    public int Id, Hp, Dx, Dy;
+    public string Name = "";
+    public float X, Y;
+    public bool Alive, Ready;
+}
+
+public sealed class BulletView
+{
+    public int Id;
+    public float X, Y;
+}
+
+public sealed class ResultView
+{
+    public int Id, Rank, Kills, Hp, Points;
+    public string Name = "";
+    public bool Left;
+}
+
+// Unity의 JsonUtility와 서버가 같은 필드 이름을 사용한다.
+public sealed class Wire
+{
+    public string Type = "", Name = "", Token = "", MatchId = "", MapId = "";
+    public string Outcome = "", Message = "";
+    public int Id, Required, Seq, Dx, Dy, Tick, Remaining;
+    public bool Ready, Fire, Sudden;
+    public float SafeRadius = -1;
+    public PlayerView[] Players = [];
+    public BulletView[] Bullets = [];
+    public ResultView[] Results = [];
+}
