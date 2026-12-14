@@ -1,0 +1,409 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using static AnimalFighter.Client.ArenaArt;
+
+namespace AnimalFighter.Client
+{
+    public class ArenaGame : MonoBehaviour
+    {
+        enum Page
+        {
+            Connect,
+            Lobby,
+            Play,
+            Result
+        }
+
+        Page page;
+        ArenaConnection net;
+        string nickname, host, note = "", token, matchId, outcome;
+        int me, required = 2, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
+        bool connecting, sudden, readyPending;
+        float nextInput, safeRadius = -1;
+        Player[] room = Array.Empty<Player>(), players = Array.Empty<Player>();
+        Bullet[] bullets = Array.Empty<Bullet>();
+        Score[] scores = Array.Empty<Score>();
+        readonly Dictionary<int, Vector2> positions = new Dictionary<int, Vector2>();
+        readonly Rect field = new Rect(64, 86, 832, 499);
+        Texture2D grass;
+        readonly Texture2D[] foxes = new Texture2D[4];
+        GUIStyle label, edit;
+        Font font;
+        static string Arg(string key, string fallback)
+        {
+            var args = Environment.GetCommandLineArgs();
+            int index = Array.IndexOf(args, key);
+            return index >= 0 && index + 1 < args.Length ? args[index + 1] : fallback;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Launch()
+        {
+            new GameObject("Arena").AddComponent<ArenaGame>();
+        }
+
+        void Awake()
+        {
+            Application.runInBackground = true;
+            Application.targetFrameRate = 60;
+            var camera = gameObject.AddComponent<Camera>();
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Night;
+            camera.cullingMask = 0;
+            nickname = Arg("-nick", "여우" + Guid.NewGuid().ToString("N").Substring(0, 4));
+            host = Arg("-host", "127.0.0.1");
+            if (!int.TryParse(Arg("-tcp", "7777"), out tcpPort))
+                tcpPort = 7777;
+            if (!int.TryParse(Arg("-udp", "7778"), out udpPort))
+                udpPort = 7778;
+            grass = Meadow();
+            for (int i = 0; i < foxes.Length; i++)
+                foxes[i] = Fox(Coats[i]);
+            font = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "Segoe UI", "Arial" }, 24);
+        }
+
+        void Join()
+        {
+            if (string.IsNullOrWhiteSpace(nickname) || string.IsNullOrWhiteSpace(host))
+                return;
+            net?.Dispose();
+            net = new ArenaConnection();
+            note = "서버에 연결 중…";
+            connecting = true;
+            _ = net.Join(host.Trim(), tcpPort, udpPort, nickname.Trim());
+        }
+
+        void Leave(string reason)
+        {
+            net?.Dispose();
+            net = null;
+            me = 0;
+            connecting = false;
+            readyPending = false;
+            page = Page.Connect;
+            note = reason;
+        }
+
+        void Update()
+        {
+            if (net == null)
+                return;
+            while (net != null && net.TryRead(out var json))
+                Handle(Packet.Read(json));
+            if (net == null)
+                return;
+            string failure = net.TakeFailure();
+            if (failure != null)
+            {
+                Leave(failure);
+                return;
+            }
+
+            string snapshot = net.TakeSnapshot();
+            if (snapshot != null && page == Page.Play)
+            {
+                var state = Packet.Read(snapshot);
+                if (state.Type == "state" && state.MatchId == matchId && state.Tick > lastTick)
+                {
+                    lastTick = state.Tick;
+                    players = state.Players ?? Array.Empty<Player>();
+                    bullets = state.Bullets ?? Array.Empty<Bullet>();
+                    remaining = state.Remaining;
+                    sudden = state.Sudden;
+                    safeRadius = state.SafeRadius;
+                }
+            }
+
+            if (page != Page.Play)
+                return;
+            foreach (var p in players)
+            {
+                Vector2 target = new Vector2(p.X, p.Y);
+                positions[p.Id] = positions.TryGetValue(p.Id, out var old) ? Vector2.Lerp(old, target, 1f - Mathf.Exp(-25f * Time.unscaledDeltaTime)) : target;
+            }
+
+            if (Time.unscaledTime < nextInput)
+                return;
+            nextInput = Time.unscaledTime + 1f / 30f;
+            int dx = 0, dy = 0;
+            bool fire = false;
+            if (Application.isFocused)
+            {
+                dx = (Key(KeyCode.D, KeyCode.RightArrow) ? 1 : 0) - (Key(KeyCode.A, KeyCode.LeftArrow) ? 1 : 0);
+                dy = (Key(KeyCode.W, KeyCode.UpArrow) ? 1 : 0) - (Key(KeyCode.S, KeyCode.DownArrow) ? 1 : 0);
+                fire = Input.GetKey(KeyCode.Space);
+            }
+
+            net.SendInput(new Packet { Type = "input", Id = me, Token = token, MatchId = matchId, Seq = ++sequence, Dx = dx, Dy = dy, Fire = fire });
+        }
+
+        static bool Key(KeyCode a, KeyCode b) => Input.GetKey(a) || Input.GetKey(b);
+        void Handle(Packet packet)
+        {
+            switch (packet.Type)
+            {
+                case "welcome":
+                    me = packet.Id;
+                    token = packet.Token;
+                    page = Page.Lobby;
+                    connecting = false;
+                    note = "";
+                    break;
+                case "room":
+                    room = packet.Players ?? Array.Empty<Player>();
+                    required = packet.Required;
+                    readyPending = false;
+                    break;
+                case "start":
+                    matchId = packet.MatchId;
+                    players = packet.Players ?? Array.Empty<Player>();
+                    page = Page.Play;
+                    remaining = 120;
+                    lastTick = -1;
+                    sequence = 0;
+                    nextInput = 0;
+                    safeRadius = -1;
+                    sudden = false;
+                    bullets = Array.Empty<Bullet>();
+                    positions.Clear();
+                    break;
+                case "end":
+                    if (packet.MatchId != matchId)
+                        return;
+                    scores = packet.Results ?? Array.Empty<Score>();
+                    outcome = packet.Outcome;
+                    page = Page.Result;
+                    break;
+                case "error":
+                    if (me == 0)
+                        Leave(packet.Message);
+                    else
+                    {
+                        readyPending = false;
+                        note = packet.Message;
+                    }
+
+                    break;
+            }
+        }
+
+        void OnDestroy()
+        {
+            net?.Dispose();
+        }
+
+        void OnGUI()
+        {
+            if (label == null)
+            {
+                label = new GUIStyle(GUI.skin.label)
+                {
+                    font = font,
+                    richText = false,
+                    clipping = TextClipping.Clip
+                };
+                label.padding = new RectOffset();
+                edit = new GUIStyle(GUI.skin.textField)
+                {
+                    font = font,
+                    fontSize = 20,
+                    alignment = TextAnchor.MiddleLeft
+                };
+                edit.padding = new RectOffset(12, 12, 2, 2);
+            }
+
+            float scale = Mathf.Min(Screen.width / 960f, Screen.height / 640f);
+            Matrix4x4 previous = GUI.matrix;
+            GUI.matrix = Matrix4x4.TRS(new Vector3((Screen.width - 960 * scale) / 2, (Screen.height - 640 * scale) / 2), Quaternion.identity, new Vector3(scale, scale, 1));
+            Box(new Rect(0, 0, 960, 640), Night);
+            if (page == Page.Play)
+                DrawMatch();
+            else if (page == Page.Connect)
+                DrawConnect();
+            else if (page == Page.Lobby)
+                DrawLobby();
+            else
+                DrawResult();
+            GUI.matrix = previous;
+        }
+
+        void Text(Rect r, string value, int size, Color color, bool bold = false, TextAnchor anchor = TextAnchor.MiddleLeft)
+        {
+            label.fontSize = size;
+            label.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+            label.normal.textColor = color;
+            label.alignment = anchor;
+            GUI.Label(r, value, label);
+        }
+
+        bool Button(Rect r, string caption, bool enabled = true)
+        {
+            bool hover = r.Contains(Event.current.mousePosition);
+            Box(r, enabled ? (hover ? Cream : Honey) : Moss);
+            Text(r, caption, 21, Ink, true, TextAnchor.MiddleCenter);
+            return enabled && GUI.Button(r, GUIContent.none, GUIStyle.none);
+        }
+
+        void Title(string sub)
+        {
+            Text(new Rect(50, 24, 700, 55), "ANIMAL FIGHTER", 42, Cream, true);
+            Text(new Rect(53, 78, 640, 31), sub, 19, Fog);
+        }
+
+        void DrawConnect()
+        {
+            Title("애니멀 파이터   /   온라인 배틀로얄");
+            Rect poster = new Rect(50, 140, 410, 392);
+            GUI.DrawTexture(poster, grass, ScaleMode.ScaleAndCrop);
+            Box(new Rect(90, 448, 330, 3), Cream);
+            GUI.DrawTexture(new Rect(137, 225, 232, 218), foxes[0], ScaleMode.ScaleToFit);
+            Text(new Rect(76, 462, 356, 48), "마지막까지 살아남으세요", 23, Cream, true, TextAnchor.MiddleCenter);
+            Text(new Rect(502, 143, 400, 53), "대기실 입장", 35, Cream, true);
+            Text(new Rect(504, 213, 340, 25), "닉네임", 16, Fog);
+            nickname = GUI.TextField(new Rect(501, 246, 398, 48), nickname, 16, edit);
+            Text(new Rect(504, 312, 340, 25), "서버 주소", 16, Fog);
+            host = GUI.TextField(new Rect(501, 345, 398, 48), host, 128, edit);
+            if (Button(new Rect(501, 428, 398, 58), connecting ? "연결 중…" : "입장하기", !connecting && nickname.Trim().Length > 0 && host.Trim().Length > 0))
+                Join();
+            Text(new Rect(501, 495, 401, 68), note, 15, Honey);
+            Controls();
+        }
+
+        void Controls() => Text(new Rect(52, 590, 854, 43), "WASD / 방향키    이동·조준         SPACE    기본 공격", 16, Fog);
+        void DrawLobby()
+        {
+            Title("대기실   /   " + room.Length + "명 입장");
+            Text(new Rect(55, 118, 840, 52), "참가자 전원이 준비하면 경기가 시작됩니다.", 24, Cream);
+            bool mineReady = false;
+            for (int i = 0; i < Mathf.Max(required, room.Length); i++)
+            {
+                float y = 183 + i * 69;
+                Rect row = new Rect(55, y, 850, 58);
+                Box(row, Pine);
+                if (i >= room.Length)
+                {
+                    Text(new Rect(80, y, 620, 58), "입장 대기", 18, Fog);
+                    continue;
+                }
+
+                var p = room[i];
+                GUI.DrawTexture(new Rect(75, y + 6, 48, 44), foxes[ColorIndex(p.Id)], ScaleMode.ScaleToFit);
+                Text(new Rect(145, y, 480, 58), p.Name + (p.Id == me ? "  (나)" : ""), 21, Cream, true);
+                Text(new Rect(646, y, 238, 58), p.Ready ? "준비 완료" : "준비 중", 19, p.Ready ? Leaf : Fog, false, TextAnchor.MiddleRight);
+                if (p.Id == me)
+                    mineReady = p.Ready;
+            }
+
+            if (Button(new Rect(552, 498, 354, 57), mineReady ? "준비 취소" : "준비하기", !readyPending))
+            {
+                readyPending = true;
+                _ = net.Send(new Packet { Type = "ready", Ready = !mineReady });
+            }
+
+            if (Button(new Rect(55, 498, 145, 57), "나가기"))
+                Leave("");
+            Text(new Rect(221, 495, 320, 62), note, 15, Honey);
+            Controls();
+        }
+
+        static int ColorIndex(int id) => Mathf.Abs(id - 1) % 4;
+        Vector2 Point(float x, float y) => new Vector2(field.center.x + x * field.width / 20f, field.center.y - y * field.height / 12f);
+        void DrawMatch()
+        {
+            Text(new Rect(63, 16, 500, 52), sudden ? "서든데스" : "애니멀 파이터", 28, sudden ? Honey : Cream, true);
+            Text(new Rect(633, 11, 265, 62), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), 39, Cream, true, TextAnchor.MiddleRight);
+            Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), Ink);
+            GUI.DrawTexture(field, grass);
+            if (safeRadius >= 0)
+                Zone();
+            foreach (var p in players)
+            {
+                if (!p.Alive)
+                    continue;
+                Vector2 v = positions.TryGetValue(p.Id, out var interpolated) ? interpolated : new Vector2(p.X, p.Y);
+                Vector2 center = Point(v.x, v.y);
+                Box(new Rect(center.x - 15, center.y + 13, 30, 5), Pine);
+                GUI.DrawTexture(new Rect(center.x - 21, center.y - 24, 42, 40), foxes[ColorIndex(p.Id)]);
+                Vector2 dir = new Vector2(p.Dx, -p.Dy).normalized;
+                Box(new Rect(center.x + dir.x * 21 - 2, center.y + dir.y * 21 - 2, 5, 5), p.Id == me ? Honey : Cream);
+                Box(new Rect(center.x - 19, center.y - 32, 38, 5), Ink);
+                Box(new Rect(center.x - 18, center.y - 31, 36 * Mathf.Clamp01(p.Hp / 100f), 3), p.Id == me ? Honey : Leaf);
+                Text(new Rect(center.x - 90, center.y + 17, 180, 23), p.Name + (p.Id == me ? " · 나" : ""), 13, Cream, true, TextAnchor.MiddleCenter);
+            }
+
+            foreach (var b in bullets)
+            {
+                Vector2 v = Point(b.X, b.Y);
+                Box(new Rect(v.x - 5, v.y - 5, 10, 10), Ink);
+                Box(new Rect(v.x - 3, v.y - 3, 6, 6), Honey);
+            }
+
+            int alive = 0, hp = 0;
+            foreach (var p in players)
+            {
+                if (p.Alive)
+                    alive++;
+                if (p.Id == me)
+                    hp = p.Hp;
+            }
+
+            string status = hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중";
+            Text(new Rect(65, 592, 370, 36), status, 20, hp > 0 ? Cream : Honey, true);
+            Text(new Rect(481, 592, 414, 36), "생존   " + alive + " / " + players.Length, 19, Fog, false, TextAnchor.MiddleRight);
+        }
+
+        void Zone()
+        {
+            const int stripes = 48;
+            float height = field.height / stripes;
+            Color shade = new Color(.16f, .15f, .38f, .42f);
+            for (int i = 0; i < stripes; i++)
+            {
+                float worldY = (i + .5f) * 12f / stripes - 6;
+                float halfWidth = Mathf.Sqrt(Mathf.Max(0, safeRadius * safeRadius - worldY * worldY)) * field.width / 20f;
+                float width = Mathf.Max(0, field.width / 2 - halfWidth);
+                if (width <= 0)
+                    continue;
+                Box(new Rect(field.x, field.y + i * height, width, height + 1), shade);
+                Box(new Rect(field.xMax - width, field.y + i * height, width, height + 1), shade);
+            }
+        }
+
+        void DrawResult()
+        {
+            Title("경기 결과");
+            string name = "";
+            foreach (var score in scores)
+                if (score.Rank == 1)
+                {
+                    name = score.Name;
+                    break;
+                }
+
+            string heading = outcome == "DRAW" ? "무승부" : outcome == "VOID" ? "경기 무효" : name + " 승리";
+            Text(new Rect(53, 117, 840, 75), heading, 47, Honey, true);
+            Text(new Rect(60, 205, 380, 32), "순위      참가자", 17, Fog);
+            Text(new Rect(445, 205, 439, 32), "처치         남은 체력        획득 점수", 16, Fog, false, TextAnchor.MiddleRight);
+            for (int i = 0; i < scores.Length; i++)
+            {
+                var s = scores[i];
+                float y = 246 + i * 51;
+                Box(new Rect(54, y, 850, 45), Pine);
+                Text(new Rect(65, y, 55, 45), s.Rank > 0 ? s.Rank + "위" : "—", 18, Cream, true);
+                Text(new Rect(134, y, 368, 45), s.Name + (s.Id == me ? " (나)" : "") + (s.Left ? " · 이탈" : ""), 18, Cream);
+                Text(new Rect(530, y, 86, 45), s.Kills.ToString(), 18, Cream, false, TextAnchor.MiddleRight);
+                Text(new Rect(664, y, 84, 45), s.Hp.ToString(), 18, Cream, false, TextAnchor.MiddleRight);
+                Text(new Rect(776, y, 107, 45), "+" + s.Points, 20, Leaf, true, TextAnchor.MiddleRight);
+            }
+
+            if (Button(new Rect(551, 516, 353, 57), "대기실로"))
+            {
+                page = Page.Lobby;
+                note = "";
+            }
+
+            Controls();
+        }
+    }
+}

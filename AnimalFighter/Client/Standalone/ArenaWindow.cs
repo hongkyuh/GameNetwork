@@ -1,0 +1,555 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+
+namespace AnimalFighter.Client;
+
+sealed class ArenaWindow : Form
+{
+    enum View
+    {
+        Connect,
+        Lobby,
+        Game,
+        Result
+    }
+
+    const int WidthUnits = 960, HeightUnits = 640;
+    static readonly Color Night = Color.FromArgb(22, 48, 42);
+    static readonly Color Pine = Color.FromArgb(39, 70, 59);
+    static readonly Color Cream = Color.FromArgb(252, 238, 201);
+    static readonly Color Fog = Color.FromArgb(192, 208, 184);
+    static readonly Color Gold = Color.FromArgb(255, 190, 83);
+    static readonly Color Leaf = Color.FromArgb(174, 223, 126);
+    static readonly Color Ink = Color.FromArgb(17, 38, 34);
+    static readonly Color[] Coats =
+    {
+        Color.Coral,
+        Color.FromArgb(121, 205, 200),
+        Color.LightPink,
+        Color.Plum
+    };
+    static readonly RectangleF Field = new RectangleF(61, 82, 838, 503);
+    readonly TextBox nickname = new(), host = new();
+    readonly Button primary = new(), leave = new();
+    readonly System.Windows.Forms.Timer clock = new()
+    {
+        Interval = 15
+    };
+    readonly Stopwatch elapsed = Stopwatch.StartNew();
+    readonly HashSet<Keys> held = new();
+    readonly Dictionary<int, PointF> positions = new();
+    readonly Dictionary<(int, bool), Font> fonts = new();
+    readonly Bitmap terrain = CreateTerrain();
+    readonly Bitmap[] foxes = Coats.Select(CreateFox).ToArray();
+    readonly StringFormat center = new()
+    {
+        Alignment = StringAlignment.Center,
+        LineAlignment = StringAlignment.Center,
+        FormatFlags = StringFormatFlags.NoWrap
+    };
+    readonly StringFormat left = new()
+    {
+        Alignment = StringAlignment.Near,
+        LineAlignment = StringAlignment.Center,
+        FormatFlags = StringFormatFlags.NoWrap,
+        Trimming = StringTrimming.EllipsisCharacter
+    };
+    readonly int tcpPort, udpPort;
+    View view;
+    ArenaConnection connection;
+    Player[] room = Array.Empty<Player>(), fighters = Array.Empty<Player>();
+    Bullet[] bullets = Array.Empty<Bullet>();
+    Score[] scores = Array.Empty<Score>();
+    string matchId, token, outcome, notice = "";
+    int id, required = 2, sequence, tick = -1, remaining;
+    bool connecting, readyPending, sudden;
+    float safeRadius = -1;
+    long nextSend, previousFrame;
+    float ScaleFactor => Math.Min(ClientSize.Width / (float)WidthUnits, ClientSize.Height / (float)HeightUnits);
+
+    float OffsetX => (ClientSize.Width - ScaleFactor * WidthUnits) / 2;
+
+    float OffsetY => (ClientSize.Height - ScaleFactor * HeightUnits) / 2;
+
+    public ArenaWindow(string[] args)
+    {
+        string Arg(string key, string fallback)
+        {
+            int i = Array.IndexOf(args, key);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : fallback;
+        }
+
+        int Port(string key, int fallback) => int.TryParse(Arg(key, ""), out int p) && p > 0 && p <= 65535 ? p : fallback;
+        tcpPort = Port("-tcp", 7777);
+        udpPort = Port("-udp", 7778);
+        BackColor = Night;
+        DoubleBuffered = true;
+        KeyPreview = true;
+        AutoScaleMode = AutoScaleMode.None;
+        Text = "Animal Fighter";
+        AccessibleName = "애니멀 파이터";
+        ClientSize = new Size(840, 560);
+        MinimumSize = new Size(550, 400);
+        DimensionField(nickname, "닉네임", 16, Arg("-nick", "여우" + Guid.NewGuid().ToString("N")[..4]));
+        DimensionField(host, "서버 주소", 128, Arg("-host", "127.0.0.1"));
+        foreach (var button in new[] { primary, leave })
+        {
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = 0;
+            button.BackColor = Gold;
+            button.ForeColor = Ink;
+            button.Cursor = Cursors.Hand;
+        }
+
+        Controls.AddRange(new Control[] { nickname, host, primary, leave });
+        primary.Click += (_, _) => Primary();
+        leave.Click += (_, _) => Disconnect("");
+        leave.Text = "나가기";
+        leave.AccessibleName = "나가기";
+        Resize += (_, _) => LayoutScreen();
+        Deactivate += (_, _) => held.Clear();
+        KeyDown += (_, e) => held.Add(e.KeyCode);
+        KeyUp += (_, e) => held.Remove(e.KeyCode);
+        clock.Tick += (_, _) => Frame();
+        FormClosed += (_, _) =>
+        {
+            clock.Stop();
+            connection?.Dispose();
+        };
+        LayoutScreen();
+        clock.Start();
+    }
+
+    void DimensionField(TextBox box, string name, int max, string value)
+    {
+        box.AccessibleName = name;
+        box.MaxLength = max;
+        box.Text = value;
+        box.BackColor = Cream;
+        box.ForeColor = Ink;
+        box.BorderStyle = BorderStyle.FixedSingle;
+    }
+
+    Font Face(int pixels, bool bold)
+    {
+        var key = (Math.Max(8, pixels), bold);
+        if (!fonts.TryGetValue(key, out var f))
+            fonts[key] = f = new Font("Malgun Gothic", key.Item1, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        return f;
+    }
+
+    void Place(Control c, int x, int y, int w, int h)
+    {
+        float s = ScaleFactor;
+        c.Bounds = new Rectangle((int)(OffsetX + x * s), (int)(OffsetY + y * s), (int)(w * s), (int)(h * s));
+        c.Font = Face((int)(20 * s), c is Button);
+    }
+
+    void LayoutScreen()
+    {
+        nickname.Visible = host.Visible = view == View.Connect;
+        nickname.Enabled = host.Enabled = !connecting;
+        primary.Visible = view != View.Game;
+        leave.Visible = view == View.Lobby;
+        Place(nickname, 506, 245, 375, 46);
+        Place(host, 506, 339, 375, 46);
+        if (view == View.Connect)
+        {
+            Place(primary, 506, 422, 375, 57);
+            primary.Text = connecting ? "연결 중…" : "입장하기";
+            primary.Enabled = !connecting;
+        }
+        else if (view == View.Lobby)
+        {
+            bool ready = Array.Exists(room, p => p.Id == id && p.Ready);
+            Place(primary, 556, 509, 340, 52);
+            Place(leave, 61, 509, 140, 52);
+            primary.Text = ready ? "준비 취소" : "준비하기";
+            primary.Enabled = !readyPending;
+        }
+        else if (view == View.Result)
+        {
+            Place(primary, 556, 509, 340, 52);
+            primary.Text = "대기실로";
+            primary.Enabled = true;
+        }
+
+        primary.AccessibleName = primary.Text;
+        AcceptButton = view == View.Game ? null : primary;
+        if (view == View.Game)
+            ActiveControl = null;
+        Invalidate();
+    }
+
+    void Primary()
+    {
+        if (view == View.Connect && !connecting)
+        {
+            if (string.IsNullOrWhiteSpace(nickname.Text) || string.IsNullOrWhiteSpace(host.Text))
+            {
+                notice = "닉네임과 서버 주소를 입력하세요.";
+                return;
+            }
+
+            connection?.Dispose();
+            connection = new ArenaConnection();
+            connecting = true;
+            notice = "서버에 연결 중…";
+            LayoutScreen();
+            _ = connection.Join(host.Text.Trim(), tcpPort, udpPort, nickname.Text.Trim());
+        }
+        else if (view == View.Lobby && !readyPending)
+        {
+            bool ready = Array.Exists(room, p => p.Id == id && p.Ready);
+            readyPending = true;
+            LayoutScreen();
+            _ = connection.Send(new Packet { Type = "ready", Ready = !ready });
+        }
+        else if (view == View.Result)
+        {
+            view = View.Lobby;
+            notice = "";
+            LayoutScreen();
+        }
+    }
+
+    void Disconnect(string reason)
+    {
+        connection?.Dispose();
+        connection = null;
+        connecting = false;
+        readyPending = false;
+        id = 0;
+        view = View.Connect;
+        notice = reason;
+        Text = "Animal Fighter";
+        held.Clear();
+        LayoutScreen();
+    }
+
+    void Frame()
+    {
+        if (connection == null)
+            return;
+        while (connection != null && connection.TryRead(out var json))
+            ApplyMessage(Packet.Read(json));
+        if (connection == null)
+            return;
+        string error = connection.TakeFailure();
+        if (error != null)
+        {
+            Disconnect(error);
+            return;
+        }
+
+        string snapshot = connection.TakeSnapshot();
+        if (view != View.Game)
+            return;
+        if (snapshot != null)
+        {
+            var state = Packet.Read(snapshot);
+            if (state.Type == "state" && state.MatchId == matchId && state.Tick > tick)
+            {
+                tick = state.Tick;
+                remaining = state.Remaining;
+                sudden = state.Sudden;
+                safeRadius = state.SafeRadius;
+                fighters = state.Players ?? Array.Empty<Player>();
+                bullets = state.Bullets ?? Array.Empty<Bullet>();
+            }
+        }
+
+        long now = elapsed.ElapsedMilliseconds;
+        float f = 1f - MathF.Exp(-.025f * Math.Max(0, now - previousFrame));
+        previousFrame = now;
+        foreach (var p in fighters)
+        {
+            var current = new PointF(p.X, p.Y);
+            if (positions.TryGetValue(p.Id, out var old))
+                current = new PointF(old.X + (p.X - old.X) * f, old.Y + (p.Y - old.Y) * f);
+            positions[p.Id] = current;
+        }
+
+        if (now >= nextSend)
+        {
+            nextSend = now + 33;
+            int Axis(Keys a, Keys b) => held.Contains(a) || held.Contains(b) ? 1 : 0;
+            connection.SendInput(new Packet { Type = "input", Id = id, Token = token, MatchId = matchId, Seq = ++sequence, Dx = Axis(Keys.D, Keys.Right) - Axis(Keys.A, Keys.Left), Dy = Axis(Keys.W, Keys.Up) - Axis(Keys.S, Keys.Down), Fire = held.Contains(Keys.Space) });
+        }
+
+        Invalidate();
+    }
+
+    void ApplyMessage(Packet p)
+    {
+        switch (p.Type)
+        {
+            case "welcome":
+                id = p.Id;
+                token = p.Token;
+                connecting = false;
+                view = View.Lobby;
+                notice = "";
+                Text = "Animal Fighter · " + nickname.Text;
+                break;
+            case "room":
+                room = p.Players ?? Array.Empty<Player>();
+                required = p.Required;
+                readyPending = false;
+                break;
+            case "start":
+                matchId = p.MatchId;
+                view = View.Game;
+                remaining = 120;
+                tick = -1;
+                sequence = 0;
+                safeRadius = -1;
+                sudden = false;
+                fighters = p.Players ?? Array.Empty<Player>();
+                bullets = Array.Empty<Bullet>();
+                held.Clear();
+                positions.Clear();
+                previousFrame = elapsed.ElapsedMilliseconds;
+                nextSend = 0;
+                break;
+            case "end":
+                if (p.MatchId != matchId)
+                    return;
+                scores = p.Results ?? Array.Empty<Score>();
+                outcome = p.Outcome;
+                view = View.Result;
+                held.Clear();
+                break;
+            case "error":
+                if (id == 0)
+                {
+                    Disconnect(p.Message);
+                    return;
+                }
+
+                readyPending = false;
+                notice = p.Message;
+                break;
+        }
+
+        LayoutScreen();
+    }
+
+    static Bitmap CreateFox(Color coat)
+    {
+        var image = new Bitmap(17, 16);
+        for (int y = 0; y < image.Height; y++)
+            for (int x = 0; x < image.Width; x++)
+            {
+                char p = FoxPattern.Rows[y][x];
+                Color c = p switch
+                {
+                    '#' => Ink,
+                    'o' => coat,
+                    'c' => Color.FromArgb(coat.R * 4 / 5, coat.G * 4 / 5, coat.B * 4 / 5),
+                    'w' => Cream,
+                    _ => Color.Transparent
+                };
+                image.SetPixel(x, y, c);
+            }
+
+        return image;
+    }
+
+    static Bitmap CreateTerrain()
+    {
+        var bitmap = new Bitmap(320, 192);
+        var rng = new Random(132);
+        using var g = Graphics.FromImage(bitmap);
+        for (int y = 0; y < 192; y += 8)
+            for (int x = 0; x < 320; x += 8)
+            {
+                int shade = (int)(3 * Math.Sin(x * .07) + 3 * Math.Cos(y * .13));
+                Fill(g, new RectangleF(x, y, 8, 8), Color.FromArgb(96 + shade, 133 + shade, 88 + shade));
+            }
+
+        using (var trail = new Pen(Color.FromArgb(152, 151, 100), 24))
+            g.DrawBezier(trail, -20, 90, 80, 175, 240, 12, 345, 111);
+        for (int i = 0; i < 1650; i++)
+        {
+            int x = rng.Next(320), y = rng.Next(192);
+            Fill(g, new RectangleF(x, y, 2, 1), i % 17 == 0 ? Cream : Color.FromArgb(75, 106, 71));
+            if (i % 17 == 0)
+                Fill(g, new RectangleF(x + 1, y + 1, 1, 2), Color.FromArgb(179, 190, 122));
+        }
+
+        return bitmap;
+    }
+
+    static void Fill(Graphics g, RectangleF rect, Color color)
+    {
+        using var brush = new SolidBrush(color);
+        g.FillRectangle(brush, rect);
+    }
+
+    void Caption(Graphics g, string text, float x, float y, float w, float h, int px, Color color, bool bold = false, bool centered = false)
+    {
+        using var brush = new SolidBrush(color);
+        g.DrawString(text ?? "", Face(px, bold), brush, new RectangleF(x, y, w, h), centered ? center : left);
+    }
+
+    void Sprite(Graphics g, Bitmap tex, RectangleF rect)
+    {
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(tex, rect);
+        g.PixelOffsetMode = PixelOffsetMode.Default;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        float s = ScaleFactor;
+        g.TranslateTransform(OffsetX, OffsetY);
+        g.ScaleTransform(s, s);
+        if (view == View.Game)
+        {
+            DrawGame(g);
+            return;
+        }
+
+        Caption(g, "ANIMAL FIGHTER", 54, 26, 800, 66, 46, Cream, true);
+        string title = view == View.Connect ? "애니멀 파이터   /   온라인 배틀로얄" : view == View.Lobby ? "대기실   /   " + room.Length + "명 입장" : "경기 결과";
+        Caption(g, title, 57, 91, 800, 38, 20, Fog);
+        if (view == View.Connect)
+            DrawConnect(g);
+        else if (view == View.Lobby)
+            DrawLobby(g);
+        else
+            DrawResult(g);
+        Caption(g, "WASD / 방향키    이동·조준           SPACE    기본 공격", 57, 579, 824, 48, 16, Fog);
+    }
+
+    void DrawConnect(Graphics g)
+    {
+        Sprite(g, terrain, new RectangleF(57, 151, 405, 385));
+        Sprite(g, foxes[0], new RectangleF(146, 221, 227, 214));
+        Fill(g, new RectangleF(92, 460, 336, 3), Cream);
+        Caption(g, "마지막까지 살아남으세요", 65, 469, 389, 50, 23, Cream, true, true);
+        Caption(g, "대기실 입장", 502, 147, 390, 65, 37, Cream, true);
+        Caption(g, "닉네임", 506, 208, 370, 32, 16, Fog);
+        Caption(g, "서버 주소", 506, 300, 370, 32, 16, Fog);
+        Caption(g, notice, 505, 480, 390, 68, 15, Gold);
+    }
+
+    void DrawLobby(Graphics g)
+    {
+        Caption(g, "참가자 전원이 준비하면 경기가 시작됩니다.", 59, 139, 843, 45, 23, Cream);
+        for (int i = 0; i < Math.Max(required, room.Length); i++)
+        {
+            float y = 197 + i * 66;
+            Fill(g, new RectangleF(61, y, 835, 56), Pine);
+            if (i >= room.Length)
+            {
+                Caption(g, "입장 대기", 80, y, 690, 56, 18, Fog);
+                continue;
+            }
+
+            var p = room[i];
+            Sprite(g, foxes[Tone(p.Id)], new RectangleF(82, y + 6, 45, 43));
+            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 148, y, 455, 56, 22, Cream, true);
+            Caption(g, p.Ready ? "준비 완료" : "준비 중", 675, y, 205, 56, 18, p.Ready ? Leaf : Fog, true, true);
+        }
+
+        Caption(g, notice, 215, 505, 325, 63, 15, Gold);
+    }
+
+    static int Tone(int playerId) => Math.Abs(playerId - 1) % 4;
+    static PointF Point(float x, float y) => new PointF(Field.X + (x + 10) * Field.Width / 20, Field.Y + (6 - y) * Field.Height / 12);
+    void DrawGame(Graphics g)
+    {
+        Caption(g, sudden ? "서든데스" : "애니멀 파이터", 58, 12, 495, 59, 30, sudden ? Gold : Cream, true);
+        Caption(g, $"{remaining / 60:00}:{remaining % 60:00}", 733, 12, 166, 58, 38, Cream, true, true);
+        Fill(g, new RectangleF(Field.X - 3, Field.Y - 3, Field.Width + 6, Field.Height + 6), Ink);
+        Sprite(g, terrain, Field);
+        if (safeRadius >= 0)
+        {
+            var center = Point(0, 0);
+            float rad = safeRadius * Field.Width / 20;
+            using var zone = new Region(Field);
+            using var circle = new GraphicsPath();
+            if (rad > 0)
+            {
+                circle.AddEllipse(center.X - rad, center.Y - rad, 2 * rad, 2 * rad);
+                zone.Exclude(circle);
+            }
+
+            using var shade = new SolidBrush(Color.FromArgb(111, 45, 38, 85));
+            g.FillRegion(shade, zone);
+        }
+
+        foreach (var p in fighters.Where(p => p.Alive))
+        {
+            PointF pos = positions.TryGetValue(p.Id, out var smooth) ? smooth : new PointF(p.X, p.Y);
+            var o = Point(pos.X, pos.Y);
+            Fill(g, new RectangleF(o.X - 16, o.Y + 13, 32, 5), Pine);
+            Sprite(g, foxes[Tone(p.Id)], new RectangleF(o.X - 21, o.Y - 23, 42, 40));
+            var dir = new System.Numerics.Vector2(p.Dx, p.Dy);
+            if (dir.LengthSquared() > 0)
+                dir = System.Numerics.Vector2.Normalize(dir);
+            Fill(g, new RectangleF(o.X + 21 * dir.X - 2, o.Y - 21 * dir.Y - 2, 5, 5), p.Id == id ? Gold : Cream);
+            Fill(g, new RectangleF(o.X - 20, o.Y - 33, 40, 6), Ink);
+            Fill(g, new RectangleF(o.X - 19, o.Y - 32, 38 * Math.Clamp(p.Hp / 100f, 0, 1), 4), p.Id == id ? Gold : Leaf);
+            Caption(g, p.Name + (p.Id == id ? " · 나" : ""), o.X - 95, o.Y + 18, 190, 24, 14, Cream, true, true);
+        }
+
+        foreach (var b in bullets)
+        {
+            var o = Point(b.X, b.Y);
+            Fill(g, new RectangleF(o.X - 5, o.Y - 5, 10, 10), Ink);
+            Fill(g, new RectangleF(o.X - 3, o.Y - 3, 6, 6), Gold);
+        }
+
+        int hp = Array.Find(fighters, p => p.Id == id)?.Hp ?? 0;
+        Caption(g, hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중", 60, 589, 490, 48, 20, hp > 0 ? Cream : Gold, true);
+        Caption(g, $"생존   {fighters.Count(p => p.Alive)} / {fighters.Length}", 713, 589, 183, 48, 19, Fog, false, true);
+    }
+
+    void DrawResult(Graphics g)
+    {
+        var winner = Array.Find(scores, s => s.Rank == 1);
+        string result = outcome == "DRAW" ? "무승부" : outcome == "VOID" ? "경기 무효" : winner?.Name + " 승리";
+        Caption(g, result, 57, 137, 840, 75, 46, Gold, true);
+        Caption(g, "순위     참가자", 62, 219, 424, 34, 17, Fog);
+        Caption(g, "처치", 510, 219, 120, 34, 17, Fog, false, true);
+        Caption(g, "체력", 642, 219, 120, 34, 17, Fog, false, true);
+        Caption(g, "점수", 774, 219, 117, 34, 17, Fog, false, true);
+        for (int i = 0; i < scores.Length; i++)
+        {
+            var v = scores[i];
+            float y = 260 + i * 49;
+            Fill(g, new RectangleF(60, y, 836, 45), Pine);
+            Caption(g, v.Rank > 0 ? v.Rank + "위" : "—", 72, y, 69, 45, 18, Cream, true);
+            Caption(g, v.Name + (v.Id == id ? " (나)" : "") + (v.Left ? " · 이탈" : ""), 135, y, 370, 45, 18, Cream);
+            Caption(g, v.Kills.ToString(), 510, y, 120, 45, 18, Cream, false, true);
+            Caption(g, v.Hp.ToString(), 642, y, 120, 45, 18, Cream, false, true);
+            Caption(g, "+" + v.Points, 774, y, 117, 45, 19, Leaf, true, true);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            clock.Dispose();
+            connection?.Dispose();
+            terrain.Dispose();
+            foreach (var fox in foxes)
+                fox.Dispose();
+            foreach (var face in fonts.Values)
+                face.Dispose();
+            left.Dispose();
+            center.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+}

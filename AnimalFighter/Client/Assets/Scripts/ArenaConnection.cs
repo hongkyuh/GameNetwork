@@ -1,0 +1,197 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+#if UNITY_5_3_OR_NEWER
+using UnityEngine;
+
+#else
+using System.Text.Json;
+#endif
+namespace AnimalFighter.Client
+{
+    [Serializable]
+    public class Player
+    {
+        public int Id, Hp, Dx, Dy;
+        public string Name;
+        public float X, Y;
+        public bool Alive, Ready;
+    }
+
+    [Serializable]
+    public class Bullet
+    {
+        public int Id;
+        public float X, Y;
+    }
+
+    [Serializable]
+    public class Score
+    {
+        public int Id, Rank, Kills, Hp, Points;
+        public string Name;
+        public bool Left;
+    }
+
+    [Serializable]
+    public class Packet
+    {
+        public string Type, Name, Token, MatchId, MapId, Outcome, Message;
+        public int Id, Seq, Dx, Dy, Tick, Remaining, Required;
+        public bool Ready, Fire, Sudden;
+        public float SafeRadius;
+        public Player[] Players;
+        public Bullet[] Bullets;
+        public Score[] Results;
+#if UNITY_5_3_OR_NEWER
+        public static Packet Read(string json) => JsonUtility.FromJson<Packet>(json);
+        public string Write() => JsonUtility.ToJson(this);
+#else
+        static readonly JsonSerializerOptions Options = new JsonSerializerOptions { IncludeFields = true };
+        public static Packet Read(string json) => JsonSerializer.Deserialize<Packet>(json, Options);
+        public string Write() => JsonSerializer.Serialize(this, Options);
+#endif
+    }
+
+    // 9주차와 같은 4바이트 길이 헤더를 사용한다. 화면 갱신은 Unity 메인 스레드에서 처리한다.
+    public sealed class ArenaConnection : IDisposable
+    {
+        readonly ConcurrentQueue<string> messages = new ConcurrentQueue<string>();
+        readonly SemaphoreSlim writer = new SemaphoreSlim(1);
+        readonly TcpClient tcp = new TcpClient();
+        readonly UdpClient udp = new UdpClient();
+        NetworkStream stream;
+        string snapshot;
+        string failure;
+        volatile bool closed;
+        public async Task Join(string host, int tcpPort, int udpPort, string name)
+        {
+            try
+            {
+                var connect = tcp.ConnectAsync(host, tcpPort);
+                if (await Task.WhenAny(connect, Task.Delay(5000)) != connect)
+                    throw new IOException("접속 시간이 초과됐습니다.");
+                await connect;
+                if (closed)
+                    return;
+                tcp.NoDelay = true;
+                stream = tcp.GetStream();
+                udp.Connect(host, udpPort);
+                _ = ReadTcp();
+                _ = ReadUdp();
+                await Send(new Packet { Type = "join", Name = name });
+            }
+            catch (Exception ex)
+            {
+                Fail(ex.Message);
+            }
+        }
+
+        public async Task Send(Packet packet)
+        {
+            byte[] body = Encoding.UTF8.GetBytes(packet.Write());
+            byte[] full = new byte[4 + body.Length];
+            Buffer.BlockCopy(BitConverter.GetBytes(body.Length), 0, full, 0, 4);
+            Buffer.BlockCopy(body, 0, full, 4, body.Length);
+            await writer.WaitAsync();
+            try
+            {
+                if (!closed)
+                    await stream.WriteAsync(full, 0, full.Length);
+            }
+            catch (Exception ex)
+            {
+                Fail(ex.Message);
+            }
+            finally
+            {
+                writer.Release();
+            }
+        }
+
+        public void SendInput(Packet input)
+        {
+            if (closed)
+                return;
+            byte[] data = Encoding.UTF8.GetBytes(input.Write());
+            try
+            {
+                udp.Send(data, data.Length);
+            }
+            catch (Exception ex)
+            {
+                Fail(ex.Message);
+            }
+        }
+
+        async Task ReadTcp()
+        {
+            try
+            {
+                var header = new byte[4];
+                while (!closed)
+                {
+                    await ReadExact(header);
+                    int length = BitConverter.ToInt32(header, 0);
+                    if (length <= 0 || length > 65535)
+                        throw new IOException("패킷 길이 오류");
+                    var body = new byte[length];
+                    await ReadExact(body);
+                    messages.Enqueue(Encoding.UTF8.GetString(body));
+                }
+            }
+            catch (Exception ex)
+            {
+                Fail(ex.Message);
+            }
+        }
+
+        async Task ReadExact(byte[] buffer)
+        {
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int read = await stream.ReadAsync(buffer, offset, buffer.Length - offset).ConfigureAwait(false);
+                if (read == 0)
+                    throw new IOException("서버와의 연결이 종료됐습니다.");
+                offset += read;
+            }
+        }
+
+        async Task ReadUdp()
+        {
+            try
+            {
+                while (!closed)
+                {
+                    var packet = await udp.ReceiveAsync().ConfigureAwait(false);
+                    Interlocked.Exchange(ref snapshot, Encoding.UTF8.GetString(packet.Buffer));
+                }
+            }
+            catch (Exception ex)
+            {
+                Fail(ex.Message);
+            }
+        }
+
+        void Fail(string message)
+        {
+            if (!closed)
+                Interlocked.CompareExchange(ref failure, message, null);
+        }
+
+        public bool TryRead(out string json) => messages.TryDequeue(out json);
+        public string TakeSnapshot() => Interlocked.Exchange(ref snapshot, null);
+        public string TakeFailure() => Interlocked.Exchange(ref failure, null);
+        public void Dispose()
+        {
+            closed = true;
+            tcp.Close();
+            udp.Close();
+        }
+    }
+}
