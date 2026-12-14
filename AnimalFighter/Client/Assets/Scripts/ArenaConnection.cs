@@ -16,6 +16,7 @@ namespace AnimalFighter.Client
     [Serializable]
     public class Player
     {
+        public const float BuffDurationTicks = 5 * 30;
         public int Id, Hp, Dx, Dy;
         public int SpeedTicks, RapidTicks, LargeTicks;
         public string Name;

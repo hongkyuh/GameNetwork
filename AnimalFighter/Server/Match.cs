@@ -13,7 +13,7 @@ public sealed class Match
     private const float HalfWidth = 10f, HalfHeight = 6f, PlayerRadius = 0.45f;
     private const float BulletRadius = 0.18f;
     private const int ShotDamage = 20;
-    private const int BuffTicks = 3 * TicksPerSecond;
+    private const int BuffTicks = 5 * TicksPerSecond;
     private const float PickupRange = 0.7f;
     private static readonly string[] ItemKinds = { "heal", "speed", "rapid", "large" };
     private static readonly Vector2[] Starts =

@@ -2,6 +2,7 @@ using AnimalFighter;
 
 var players = new[] { (1, "토끼"), (2, "여우") };
 const int minute = 60 * Match.TicksPerSecond;
+const int buffDuration = 5 * Match.TicksPerSecond;
 
 var cover = new Match("cover", players);
 cover.Input(1, 1, 0, 1, false);
@@ -37,12 +38,15 @@ Check(race.PickupsThisTick.Count == 1 && race.Items.Count == 0
 
 var speed = Collect("speed");
 float start = speed.Players[0].X;
-Advance(speed, 90);
-float end = speed.Players[0].X;
+Advance(speed, buffDuration / 2);
+float halfway = speed.Players[0].X;
 speed.Input(1, 2, -1, 0, false);
+Advance(speed, buffDuration / 2);
+float end = speed.Players[0].X;
 speed.Step();
-Check(Math.Abs(end - start - 15f) < .001f && speed.Players[0].SpeedTicks == 0
-    && Math.Abs(end - speed.Players[0].X - 4f / 30) < .001f, "가속은 3초 동안 초당 5칸, 이후 초당 4칸");
+Check(Math.Abs(halfway - start - 12.5f) < .001f && Math.Abs(end - start) < .001f
+    && speed.Players[0].SpeedTicks == 0 && Math.Abs(end - speed.Players[0].X - 4f / 30) < .001f,
+    "가속은 5초 동안 초당 5칸, 이후 초당 4칸");
 
 var rapid = Collect("rapid");
 rapid.Input(1, 2, 0, 1, true);
@@ -50,12 +54,19 @@ Advance(rapid, 9);
 Check(rapid.Bullets.Count == 1, "속사 발사 간격 이전에는 추가 발사 안 됨");
 rapid.Step();
 Check(rapid.Bullets.Count == 2, "속사 중 기본 발사 간격은 12틱에서 9틱으로 단축");
+rapid.Input(1, 3, 0, 0, false);
+Advance(rapid, buffDuration - 10 - 1);
+Check(rapid.Players[0].RapidTicks == 1, "속사는 획득 후 149틱까지 유지");
+rapid.Step();
+Check(rapid.Players[0].RapidTicks == 0, "속사는 5초가 지나면 종료");
 
 var large = Collect("large");
 large.Input(1, 2, 0, 0, false);
-Advance(large, 87);
+Advance(large, buffDuration - 2);
 large.Input(1, 3, 0, 0, true);
-Advance(large, 13);
+large.Step();
+Check(large.Players[0].LargeTicks == 1, "대형탄은 5초 만료 직전까지 적용");
+Advance(large, 12);
 Check(large.Bullets.Count == 2 && Math.Abs(large.Bullets[0].Radius - .27f) < .001f
     && Math.Abs(large.Bullets[1].Radius - .18f) < .001f, "효과가 끝나도 발사된 대형탄은 크기 유지");
 

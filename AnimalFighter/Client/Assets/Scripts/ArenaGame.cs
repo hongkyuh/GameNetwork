@@ -503,7 +503,7 @@ namespace AnimalFighter.Client
                 Text(new Rect(x + 34, 594, 69, 31), ArenaTiles.Label(kind), 16, Cream, true);
                 string remainingTime = (Mathf.CeilToInt(ticks / 3f) / 10f).ToString("0.0") + "초";
                 Text(new Rect(x + 101, 594, 40, 31), remainingTime, 15, accent, true, TextAnchor.MiddleRight);
-                Box(new Rect(x, 625, 148 * Mathf.Clamp01(ticks / 90f), 3), accent);
+                Box(new Rect(x, 625, 148 * Mathf.Clamp01(ticks / Player.BuffDurationTicks), 3), accent);
                 x += 154;
             }
         }

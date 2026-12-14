@@ -700,7 +700,7 @@ sealed class ArenaWindow : Form
             string time = $"{Math.Ceiling(ticks / 3d) / 10:0.0}초";
             Caption(g, time, x + 88, 592, 58, 36, 16, Cream, true);
             Fill(g, new RectangleF(x + 34, 627, 97, 3), Pine);
-            Fill(g, new RectangleF(x + 34, 627, 97 * Math.Clamp(ticks / 90f, 0, 1), 3), tint);
+            Fill(g, new RectangleF(x + 34, 627, 97 * Math.Clamp(ticks / Player.BuffDurationTicks, 0, 1), 3), tint);
             x += 148;
         }
     }
