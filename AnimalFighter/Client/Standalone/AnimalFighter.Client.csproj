@@ -10,7 +10,7 @@
     <Compile Include="../Assets/Scripts/ArenaConnection.cs" Link="ArenaConnection.cs" />
     <Compile Include="../Assets/Scripts/ArenaTiles.cs" Link="ArenaTiles.cs" />
     <Compile Include="../Assets/Scripts/CombatFeedback.cs" Link="CombatFeedback.cs" />
-    <Compile Include="../Assets/Scripts/FoxPattern.cs" Link="FoxPattern.cs" />
+    <Compile Include="../Assets/Scripts/CharacterArt.cs" Link="CharacterArt.cs" />
     <EmbeddedResource Include="../Assets/Resources/Hit.wav" LogicalName="AnimalFighter.Hit.wav" />
   </ItemGroup>
 </Project>

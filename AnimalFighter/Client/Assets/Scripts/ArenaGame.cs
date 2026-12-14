@@ -35,9 +35,10 @@ namespace AnimalFighter.Client
         Score[] scores = Array.Empty<Score>();
         readonly Dictionary<int, Vector2> positions = new Dictionary<int, Vector2>();
         readonly Rect field = new Rect(64, 86, 832, 499);
-        Texture2D grass, hitFox, crate;
+        Texture2D grass, crate, guardRing;
         AudioSource hitAudio;
-        readonly Texture2D[] foxes = new Texture2D[4];
+        readonly Dictionary<string, Texture2D> characters = new Dictionary<string, Texture2D>();
+        readonly Dictionary<string, Texture2D> hitSprites = new Dictionary<string, Texture2D>();
         GUIStyle label, edit;
         Font font;
         static string Arg(string key, string fallback)
@@ -77,9 +78,12 @@ namespace AnimalFighter.Client
             crate = Tile(ArenaTiles.Crate);
             foreach (string kind in new[] { "heal", "speed", "rapid", "large" })
                 itemIcons.Add(kind, Tile(ArenaTiles.Icon(kind)));
-            hitFox = Fox(Cream);
-            for (int i = 0; i < foxes.Length; i++)
-                foxes[i] = Fox(Coats[i]);
+            guardRing = GuardRing();
+            foreach (string id in CharacterArt.Ids)
+            {
+                characters.Add(id, CharacterSprite(id));
+                hitSprites.Add(id, CharacterSprite(id, true));
+            }
             font = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "Segoe UI", "Arial" }, 24);
         }
 
@@ -99,6 +103,7 @@ namespace AnimalFighter.Client
             net?.Dispose();
             net = null;
             me = 0;
+            room = Array.Empty<Player>();
             connecting = false;
             readyPending = false;
             feedback.Reset();
@@ -194,6 +199,7 @@ namespace AnimalFighter.Client
                     required = packet.Required;
                     capacity = Mathf.Max(required, packet.Capacity);
                     readyPending = false;
+                    note = "";
                     break;
                 case "start":
                     matchId = packet.MatchId;
@@ -272,8 +278,14 @@ namespace AnimalFighter.Client
         void OnDestroy()
         {
             net?.Dispose();
+            Destroy(grass);
             Destroy(crate);
+            Destroy(guardRing);
             foreach (var icon in itemIcons.Values)
+                Destroy(icon);
+            foreach (var icon in characters.Values)
+                Destroy(icon);
+            foreach (var icon in hitSprites.Values)
                 Destroy(icon);
         }
 
@@ -341,7 +353,7 @@ namespace AnimalFighter.Client
             Rect poster = new Rect(50, 140, 410, 392);
             GUI.DrawTexture(poster, grass, ScaleMode.ScaleAndCrop);
             Box(new Rect(90, 448, 330, 3), Cream);
-            GUI.DrawTexture(new Rect(137, 225, 232, 218), foxes[0], ScaleMode.ScaleToFit);
+            GUI.DrawTexture(new Rect(137, 225, 232, 218), characters["fox"], ScaleMode.ScaleToFit);
             Text(new Rect(76, 462, 356, 48), "마지막까지 살아남으세요", 23, Cream, true, TextAnchor.MiddleCenter);
             Text(new Rect(502, 143, 400, 53), "대기실 입장", 35, Cream, true);
             Text(new Rect(504, 213, 340, 25), "닉네임", 16, Fog);
@@ -358,28 +370,49 @@ namespace AnimalFighter.Client
         void DrawLobby()
         {
             Title($"대기실   /   {room.Length}명 입장 · 정원 {capacity}명");
-            Text(new Rect(55, 118, 840, 52), $"{required}명 이상 입장하고 모두 준비하면 시작합니다.", 24, Cream);
-            bool mineReady = false;
+            Text(new Rect(460, 35, 446, 39), $"{required}명 이상 모여 모두 준비하면 시작합니다.", 18, Fog, false, TextAnchor.MiddleRight);
+            var mine = Array.Find(room, p => p.Id == me);
+            bool mineReady = mine != null && mine.Ready;
+            bool canChoose = mine != null && !mineReady && !readyPending;
+            string selected = CharacterId(mine?.Character);
+            for (int i = 0; i < CharacterArt.Ids.Length; i++)
+            {
+                string id = CharacterArt.Ids[i];
+                var card = new Rect(54 + i * 216, 119, 204, 113);
+                bool active = id == selected;
+                bool hover = canChoose && card.Contains(Event.current.mousePosition);
+                Box(card, active ? Honey : hover ? Fog : Moss);
+                Box(new Rect(card.x + 3, card.y + 3, card.width - 6, card.height - 6), active ? Pine : Ink);
+                GUI.DrawTexture(new Rect(card.center.x - 26, card.y + 4, 52, 52), characters[id]);
+                Text(new Rect(card.x + 5, card.y + 54, 194, 28), CharacterArt.Label(id), 20, active ? Honey : Cream, true, TextAnchor.MiddleCenter);
+                Text(new Rect(card.x + 5, card.y + 82, 194, 25), CharacterArt.Brief(id), 15, Fog, false, TextAnchor.MiddleCenter);
+                if (active)
+                    Text(new Rect(card.xMax - 64, card.y + 6, 57, 24), mineReady ? "확정" : "선택", 14, Honey, true, TextAnchor.MiddleCenter);
+                if (canChoose && !active && GUI.Button(card, GUIContent.none, GUIStyle.none))
+                    _ = net.Send(new Packet { Type = "select", Character = id });
+            }
+            Text(new Rect(55, 236, 850, 37), CharacterArt.Description(selected), 17, Cream, false, TextAnchor.MiddleCenter);
             for (int i = 0; i < capacity; i++)
             {
-                float y = 183 + i * 69;
-                Rect row = new Rect(55, y, 850, 58);
+                float y = 280 + i * 49;
+                Rect row = new Rect(55, y, 850, 43);
                 Box(row, Pine);
                 if (i >= room.Length)
                 {
-                    Text(new Rect(80, y, 620, 58), "입장 대기", 18, Fog);
+                    Text(new Rect(80, y, 620, 43), "입장 대기", 17, Fog);
                     continue;
                 }
 
                 var p = room[i];
-                GUI.DrawTexture(new Rect(75, y + 6, 48, 44), foxes[ColorIndex(p.Id)], ScaleMode.ScaleToFit);
-                Text(new Rect(145, y, 480, 58), p.Name + (p.Id == me ? "  (나)" : ""), 21, Cream, true);
-                Text(new Rect(646, y, 238, 58), p.Ready ? "준비 완료" : "준비 중", 19, p.Ready ? Leaf : Fog, false, TextAnchor.MiddleRight);
-                if (p.Id == me)
-                    mineReady = p.Ready;
+                string character = CharacterId(p.Character);
+                Box(new Rect(row.x, y, 5, row.height), PlayerColors[i]);
+                GUI.DrawTexture(new Rect(73, y + 2, 39, 39), characters[character]);
+                Text(new Rect(126, y, 454, 43), p.Name + (p.Id == me ? "  (나)" : ""), 19, Cream, true);
+                Text(new Rect(591, y, 130, 43), CharacterArt.Label(character), 17, Fog);
+                Text(new Rect(724, y, 156, 43), p.Ready ? "준비 완료" : "준비 중", 17, p.Ready ? Leaf : Fog, false, TextAnchor.MiddleRight);
             }
 
-            if (Button(new Rect(552, 498, 354, 57), mineReady ? "준비 취소" : "준비하기", !readyPending))
+            if (Button(new Rect(552, 498, 354, 57), mineReady ? "준비 취소" : "준비하기", mine != null && !readyPending))
             {
                 readyPending = true;
                 _ = net.Send(new Packet { Type = "ready", Ready = !mineReady });
@@ -391,7 +424,7 @@ namespace AnimalFighter.Client
             Controls();
         }
 
-        static int ColorIndex(int id) => Mathf.Abs(id - 1) % 4;
+        string CharacterId(string id) => id != null && characters.ContainsKey(id) ? id : "fox";
         Vector2 Point(float x, float y) => new Vector2(field.center.x + x * field.width / 20f, field.center.y - y * field.height / 12f);
         void DrawMatch()
         {
@@ -424,23 +457,30 @@ namespace AnimalFighter.Client
                 Box(new Rect(pos.x + 12, pos.y - 18 - lift, 3, 7), Cream);
                 Box(new Rect(pos.x + 10, pos.y - 16 - lift, 7, 3), Cream);
             }
-            foreach (var p in players)
+            for (int i = 0; i < players.Length; i++)
             {
+                var p = players[i];
                 if (!p.Alive)
                     continue;
                 Vector2 v = positions.TryGetValue(p.Id, out var interpolated) ? interpolated : new Vector2(p.X, p.Y);
                 Vector2 center = Point(v.x, v.y);
                 Box(new Rect(center.x - 15, center.y + 13, 30, 5), Pine);
-                Texture2D sprite = foxes[ColorIndex(p.Id)];
+                string character = CharacterId(p.Character);
+                Texture2D sprite = characters[character];
                 foreach (var impact in feedback.Impacts)
                     if (impact.Id == p.Id && impact.Age(now) < .10f)
-                        sprite = hitFox;
-                GUI.DrawTexture(new Rect(center.x - 21, center.y - 24, 42, 40), sprite);
+                        sprite = hitSprites[character];
+                if (p.Guarded)
+                    GUI.DrawTexture(new Rect(center.x - 29, center.y - 32, 58, 58), guardRing);
+                GUI.DrawTexture(new Rect(center.x - 22, center.y - 25, 44, 44), sprite);
                 Vector2 dir = new Vector2(p.Dx, -p.Dy).normalized;
                 Box(new Rect(center.x + dir.x * 21 - 2, center.y + dir.y * 21 - 2, 5, 5), p.Id == me ? Honey : Cream);
                 Box(new Rect(center.x - 19, center.y - 32, 38, 5), Ink);
-                Box(new Rect(center.x - 18, center.y - 31, 36 * Mathf.Clamp01(p.Hp / 100f), 3), p.Id == me ? Honey : Leaf);
-                Text(new Rect(center.x - 90, center.y + 17, 180, 23), p.Name + (p.Id == me ? " · 나" : ""), 13, Cream, true, TextAnchor.MiddleCenter);
+                Box(new Rect(center.x - 18, center.y - 31, 36 * Mathf.Clamp01(p.Hp / 100f), 3), PlayerColors[i]);
+                string name = p.Name + (p.Id == me ? " · 나" : "");
+                var tag = new Rect(center.x - 90, center.y + 18, 180, 23);
+                Text(new Rect(tag.x + 1, tag.y + 1, tag.width, tag.height), name, 13, Ink, true, TextAnchor.MiddleCenter);
+                Text(tag, name, 13, p.Id == me ? Honey : Cream, true, TextAnchor.MiddleCenter);
             }
 
             foreach (var b in bullets)
@@ -609,7 +649,8 @@ namespace AnimalFighter.Client
                 float y = 246 + i * 51;
                 Box(new Rect(54, y, 850, 45), Pine);
                 Text(new Rect(65, y, 55, 45), s.Rank > 0 ? s.Rank + "위" : "—", 18, Cream, true);
-                Text(new Rect(134, y, 368, 45), s.Name + (s.Id == me ? " (나)" : "") + (s.Left ? " · 이탈" : ""), 18, Cream);
+                GUI.DrawTexture(new Rect(127, y + 4, 37, 37), characters[CharacterId(s.Character)]);
+                Text(new Rect(175, y, 345, 45), s.Name + (s.Id == me ? " (나)" : "") + (s.Left ? " · 이탈" : ""), 18, Cream);
                 Text(new Rect(530, y, 86, 45), s.Kills.ToString(), 18, Cream, false, TextAnchor.MiddleRight);
                 Text(new Rect(664, y, 84, 45), s.Hp.ToString(), 18, Cream, false, TextAnchor.MiddleRight);
                 Text(new Rect(776, y, 107, 45), "+" + s.Points, 20, Leaf, true, TextAnchor.MiddleRight);

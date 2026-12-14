@@ -17,11 +17,12 @@ namespace AnimalFighter.Client
     public class Player
     {
         public const float BuffDurationTicks = 5 * 30;
+        public string Character;
         public int Id, Hp, Dx, Dy;
         public int SpeedTicks, RapidTicks, LargeTicks;
         public string Name;
         public float X, Y;
-        public bool Alive, Ready;
+        public bool Alive, Ready, Guarded;
     }
 
     [Serializable]
@@ -65,14 +66,14 @@ namespace AnimalFighter.Client
     public class Score
     {
         public int Id, Rank, Kills, Hp, Points;
-        public string Name;
+        public string Name, Character;
         public bool Left;
     }
 
     [Serializable]
     public class Packet
     {
-        public string Type, Name, Token, MatchId, MapId, Outcome, Message;
+        public string Type, Name, Token, MatchId, MapId, Outcome, Message, Character;
         public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity;
         public bool Ready, Fire, Sudden;
         public float SafeRadius;

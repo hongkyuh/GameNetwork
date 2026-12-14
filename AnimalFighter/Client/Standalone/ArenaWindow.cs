@@ -24,7 +24,7 @@ sealed class ArenaWindow : Form
     static readonly Color Leaf = Color.FromArgb(174, 223, 126);
     static readonly Color Ink = Color.FromArgb(17, 38, 34);
     static readonly Color Ember = Color.FromArgb(243, 110, 74);
-    static readonly Color[] Coats =
+    static readonly Color[] PlayerColors =
     {
         Color.Coral,
         Color.FromArgb(121, 205, 200),
@@ -34,6 +34,7 @@ sealed class ArenaWindow : Form
     static readonly RectangleF Field = new RectangleF(61, 82, 838, 503);
     readonly TextBox nickname = new(), host = new();
     readonly Button primary = new(), leave = new();
+    readonly Button[] choices = new Button[CharacterArt.Ids.Length];
     readonly System.Windows.Forms.Timer clock = new()
     {
         Interval = 15
@@ -47,8 +48,8 @@ sealed class ArenaWindow : Form
     readonly Dictionary<string, Bitmap> itemIcons = new[] { "heal", "speed", "rapid", "large" }
         .ToDictionary(kind => kind, kind => CreateTile(ArenaTiles.Icon(kind)));
     readonly List<(PickupEvent Event, double Time)> collected = new();
-    readonly Bitmap[] foxes = Coats.Select(CreateFox).ToArray();
-    readonly Bitmap hitFox = CreateFox(Color.FromArgb(255, 246, 196));
+    readonly Dictionary<string, Bitmap> portraits = CharacterArt.Ids.ToDictionary(key => key, key => CreatePortrait(key, false));
+    readonly Dictionary<string, Bitmap> flashes = CharacterArt.Ids.ToDictionary(key => key, key => CreatePortrait(key, true));
     readonly CombatFeedback feedback = new CombatFeedback();
     readonly Stream hitAudio = typeof(ArenaWindow).Assembly.GetManifestResourceStream("AnimalFighter.Hit.wav");
     readonly SoundPlayer hitSound;
@@ -75,7 +76,11 @@ sealed class ArenaWindow : Form
     Score[] scores = Array.Empty<Score>();
     string matchId, token, outcome, notice = "";
     int id, required = 2, capacity = 4, sequence, tick = -1, remaining;
-    bool connecting, readyPending, sudden;
+    bool connecting, sudden;
+    bool? pendingReady;
+    string pendingCharacter;
+    Player LocalMember => Array.Find(room, member => member.Id == id);
+    bool AwaitingReply => pendingReady.HasValue || pendingCharacter != null;
     float safeRadius = -1;
     long nextSend, previousFrame;
     int lastHitTick = -1;
@@ -121,6 +126,26 @@ sealed class ArenaWindow : Form
         }
 
         Controls.AddRange(new Control[] { nickname, host, primary, leave });
+        for (int i = 0; i < choices.Length; i++)
+        {
+            string key = CharacterArt.Ids[i];
+            var card = new Button
+            {
+                AccessibleName = CharacterArt.Label(key),
+                AccessibleDescription = CharacterArt.Description(key),
+                BackColor = Pine,
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                Visible = false
+            };
+            card.FlatAppearance.BorderSize = 0;
+            card.FlatAppearance.MouseOverBackColor = Color.FromArgb(51, 91, 75);
+            card.FlatAppearance.MouseDownBackColor = Ink;
+            card.Paint += (_, e) => PaintChoice(e.Graphics, card, key);
+            card.Click += (_, _) => SelectCharacter(key);
+            choices[i] = card;
+            Controls.Add(card);
+        }
         primary.Click += (_, _) => Primary();
         leave.Click += (_, _) => Disconnect("");
         leave.Text = "나가기";
@@ -172,6 +197,16 @@ sealed class ArenaWindow : Form
         leave.Visible = view == View.Lobby;
         Place(nickname, 506, 245, 375, 46);
         Place(host, 506, 339, 375, 46);
+        var member = LocalMember;
+        for (int i = 0; i < choices.Length; i++)
+        {
+            var choice = choices[i];
+            choice.Visible = view == View.Lobby;
+            if (view != View.Lobby) continue;
+            Place(choice, 60 + i * 212, 83, 202, 160);
+            choice.Enabled = member != null && !member.Ready && !AwaitingReply;
+            choice.Invalidate();
+        }
         if (view == View.Connect)
         {
             Place(primary, 506, 422, 375, 57);
@@ -180,11 +215,10 @@ sealed class ArenaWindow : Form
         }
         else if (view == View.Lobby)
         {
-            bool ready = Array.Exists(room, p => p.Id == id && p.Ready);
             Place(primary, 556, 509, 340, 52);
             Place(leave, 61, 509, 140, 52);
-            primary.Text = ready ? "준비 취소" : "준비하기";
-            primary.Enabled = !readyPending;
+            primary.Text = member?.Ready == true ? "준비 취소" : "준비하기";
+            primary.Enabled = member != null && !AwaitingReply;
         }
         else if (view == View.Result)
         {
@@ -217,12 +251,12 @@ sealed class ArenaWindow : Form
             LayoutScreen();
             _ = connection.Join(host.Text.Trim(), tcpPort, udpPort, nickname.Text.Trim());
         }
-        else if (view == View.Lobby && !readyPending)
+        else if (view == View.Lobby && !AwaitingReply && LocalMember is { } member)
         {
-            bool ready = Array.Exists(room, p => p.Id == id && p.Ready);
-            readyPending = true;
+            pendingReady = !member.Ready;
+            notice = "";
             LayoutScreen();
-            _ = connection.Send(new Packet { Type = "ready", Ready = !ready });
+            _ = connection.Send(new Packet { Type = "ready", Ready = pendingReady.Value });
         }
         else if (view == View.Result)
         {
@@ -232,12 +266,25 @@ sealed class ArenaWindow : Form
         }
     }
 
+    void SelectCharacter(string key)
+    {
+        var member = LocalMember;
+        if (view != View.Lobby || member == null || member.Ready || AwaitingReply || member.Character == key)
+            return;
+        pendingCharacter = key;
+        notice = "";
+        LayoutScreen();
+        _ = connection.Send(new Packet { Type = "select", Character = key });
+    }
+
     void Disconnect(string reason)
     {
         connection?.Dispose();
         connection = null;
         connecting = false;
-        readyPending = false;
+        pendingReady = null;
+        pendingCharacter = null;
+        room = Array.Empty<Player>();
         id = 0;
         view = View.Connect;
         notice = reason;
@@ -335,9 +382,12 @@ sealed class ArenaWindow : Form
                 room = p.Players ?? Array.Empty<Player>();
                 required = p.Required;
                 capacity = Math.Max(required, p.Capacity);
-                readyPending = false;
+                if (LocalMember?.Character == pendingCharacter) pendingCharacter = null;
+                if (LocalMember?.Ready == pendingReady) pendingReady = null;
                 break;
             case "start":
+                pendingReady = null;
+                pendingCharacter = null;
                 matchId = p.MatchId;
                 view = View.Game;
                 remaining = 120;
@@ -410,7 +460,8 @@ sealed class ArenaWindow : Form
                     return;
                 }
 
-                readyPending = false;
+                pendingReady = null;
+                pendingCharacter = null;
                 notice = p.Message;
                 break;
         }
@@ -428,25 +479,28 @@ sealed class ArenaWindow : Form
         }
     }
 
-    static Bitmap CreateFox(Color coat)
+    static Bitmap CreatePortrait(string key, bool flash)
     {
-        var image = new Bitmap(17, 16);
+        var rows = CharacterArt.Rows(key);
+        var image = new Bitmap(rows[0].Length, rows.Length);
         for (int y = 0; y < image.Height; y++)
             for (int x = 0; x < image.Width; x++)
             {
-                char p = FoxPattern.Rows[y][x];
-                Color c = p switch
-                {
-                    '#' => Ink,
-                    'o' => coat,
-                    'c' => Color.FromArgb(coat.R * 4 / 5, coat.G * 4 / 5, coat.B * 4 / 5),
-                    'w' => Cream,
-                    _ => Color.Transparent
-                };
+                char pixel = rows[y][x];
+                if (pixel == '.') continue;
+                Color c = TileColor(CharacterArt.Color(pixel));
+                if (flash)
+                    c = Color.FromArgb((c.R + 765) / 4, (c.G + 735) / 4, (c.B + 576) / 4);
                 image.SetPixel(x, y, c);
             }
 
         return image;
+    }
+
+    Bitmap Portrait(string key, bool flash = false)
+    {
+        var sprites = flash ? flashes : portraits;
+        return key != null && sprites.TryGetValue(key, out var image) ? image : sprites["fox"];
     }
 
     static Color TileColor(int rgb) => Color.FromArgb(255, Color.FromArgb(rgb));
@@ -522,14 +576,17 @@ sealed class ArenaWindow : Form
             DrawGame(g);
             return;
         }
+        if (view == View.Lobby)
+        {
+            DrawLobby(g);
+            return;
+        }
 
         Caption(g, "ANIMAL FIGHTER", 54, 26, 800, 66, 46, Cream, true);
-        string title = view == View.Connect ? "애니멀 파이터   /   온라인 배틀로얄" : view == View.Lobby ? $"대기실   /   {room.Length} / {capacity}명" : "경기 결과";
+        string title = view == View.Connect ? "애니멀 파이터   /   온라인 배틀로얄" : "경기 결과";
         Caption(g, title, 57, 91, 800, 38, 20, Fog);
         if (view == View.Connect)
             DrawConnect(g);
-        else if (view == View.Lobby)
-            DrawLobby(g);
         else
             DrawResult(g);
         Caption(g, "WASD / 방향키    이동·조준           SPACE    기본 공격", 57, 579, 824, 48, 16, Fog);
@@ -538,7 +595,7 @@ sealed class ArenaWindow : Form
     void DrawConnect(Graphics g)
     {
         Sprite(g, terrain, new RectangleF(57, 151, 405, 385));
-        Sprite(g, foxes[0], new RectangleF(146, 221, 227, 214));
+        Sprite(g, Portrait("fox"), new RectangleF(146, 211, 227, 227));
         Fill(g, new RectangleF(92, 460, 336, 3), Cream);
         Caption(g, "마지막까지 살아남으세요", 65, 469, 389, 50, 23, Cream, true, true);
         Caption(g, "대기실 입장", 502, 147, 390, 65, 37, Cream, true);
@@ -547,29 +604,60 @@ sealed class ArenaWindow : Form
         Caption(g, notice, 505, 480, 390, 68, 15, Gold);
     }
 
+    void PaintChoice(Graphics g, Button card, string key)
+    {
+        bool selected = LocalMember?.Character == key;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        g.ScaleTransform(card.Width / 202f, card.Height / 160f);
+        if (selected)
+        {
+            Fill(g, new RectangleF(0, 0, 202, 160), Gold);
+            Fill(g, new RectangleF(4, 4, 194, 152), Color.FromArgb(70, 75, 49));
+            using var check = new Pen(Gold, 4);
+            g.DrawLines(check, new Point[] { new(164, 22), new(171, 29), new(185, 15) });
+        }
+        else if (card.Focused)
+        {
+            using var focus = new Pen(Fog, 2);
+            g.DrawRectangle(focus, 2, 2, 198, 156);
+        }
+        Sprite(g, Portrait(key), new RectangleF(61, 8, 80, 80));
+        Caption(g, CharacterArt.Label(key), 5, 88, 192, 32, 23, selected ? Gold : Cream, true, true);
+        Caption(g, CharacterArt.Brief(key), 3, 121, 196, 30, 16, selected ? Cream : Fog, false, true);
+    }
+
     void DrawLobby(Graphics g)
     {
-        Caption(g, $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.", 59, 139, 843, 45, 23, Cream);
+        string selected = LocalMember?.Character ?? "fox";
+        Caption(g, "캐릭터 선택", 56, 11, 510, 62, 35, Cream, true);
+        Caption(g, $"대기실   {room.Length} / {capacity}명", 734, 18, 170, 50, 20, Fog, true, true);
+        Fill(g, new RectangleF(60, 254, 838, 48), Ink);
+        Caption(g, CharacterArt.Label(selected), 73, 254, 82, 48, 19, Gold, true, true);
+        Caption(g, CharacterArt.Description(selected), 170, 254, 718, 48, 18, Cream);
         for (int i = 0; i < capacity; i++)
         {
-            float y = 197 + i * 66;
-            Fill(g, new RectangleF(61, y, 835, 56), Pine);
+            float y = 317 + i * 44;
             if (i >= room.Length)
             {
-                Caption(g, "입장 대기", 80, y, 690, 56, 18, Fog);
+                Fill(g, new RectangleF(61, y, 835, 39), Color.FromArgb(30, 59, 51));
+                Caption(g, "입장 대기", 125, y, 680, 39, 16, Fog);
                 continue;
             }
 
             var p = room[i];
-            Sprite(g, foxes[Tone(p.Id)], new RectangleF(82, y + 6, 45, 43));
-            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 148, y, 455, 56, 22, Cream, true);
-            Caption(g, p.Ready ? "준비 완료" : "준비 중", 675, y, 205, 56, 18, p.Ready ? Leaf : Fog, true, true);
+            Fill(g, new RectangleF(61, y, 835, 39), Pine);
+            Fill(g, new RectangleF(61, y, 6, 39), PlayerColors[i]);
+            Sprite(g, Portrait(p.Character), new RectangleF(77, y + 2, 35, 35));
+            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 125, y, 454, 39, 19, Cream, true);
+            Caption(g, CharacterArt.Label(p.Character), 586, y, 118, 39, 17, PlayerColors[i], true, true);
+            Caption(g, p.Ready ? "준비 완료" : "준비 중", 735, y, 142, 39, 17, p.Ready ? Leaf : Fog, true, true);
         }
 
-        Caption(g, notice, 215, 505, 325, 63, 15, Gold);
+        string hint = LocalMember?.Ready == true ? "준비 취소 후 변경할 수 있습니다." : "";
+        Caption(g, notice.Length > 0 ? notice : hint, 216, 507, 330, 56, 16, notice.Length > 0 ? Gold : Fog, false, true);
+        Caption(g, $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.", 57, 574, 842, 40, 17, Fog);
     }
 
-    static int Tone(int playerId) => Math.Abs(playerId - 1) % 4;
     static PointF Point(float x, float y) => new PointF(Field.X + (x + 10) * Field.Width / 20, Field.Y + (6 - y) * Field.Height / 12);
     void DrawGame(Graphics g)
     {
@@ -619,20 +707,29 @@ sealed class ArenaWindow : Form
             Sprite(g, icon, new RectangleF(point.X - 17, point.Y - 19 + bob, 34, 34));
         }
 
-        foreach (var p in fighters.Where(p => p.Alive))
+        for (int i = 0; i < fighters.Length; i++)
         {
+            var p = fighters[i];
+            if (!p.Alive) continue;
             PointF pos = positions.TryGetValue(p.Id, out var smooth) ? smooth : new PointF(p.X, p.Y);
             var o = Point(pos.X, pos.Y);
             Fill(g, new RectangleF(o.X - 16, o.Y + 13, 32, 5), Pine);
+            if (p.Guarded)
+            {
+                using var shield = new Pen(Color.FromArgb(160, 247, 255), 3);
+                g.DrawEllipse(shield, o.X - 23, o.Y - 26, 46, 46);
+            }
             bool struck = feedback.Impacts.Any(h => h.Id == p.Id && h.Age(now) < .11f);
-            Sprite(g, struck ? hitFox : foxes[Tone(p.Id)], new RectangleF(o.X - 21, o.Y - 23, 42, 40));
+            Sprite(g, Portrait(p.Character, struck), new RectangleF(o.X - 21, o.Y - 24, 42, 42));
             var dir = new System.Numerics.Vector2(p.Dx, p.Dy);
             if (dir.LengthSquared() > 0)
                 dir = System.Numerics.Vector2.Normalize(dir);
             Fill(g, new RectangleF(o.X + 21 * dir.X - 2, o.Y - 21 * dir.Y - 2, 5, 5), p.Id == id ? Gold : Cream);
             Fill(g, new RectangleF(o.X - 20, o.Y - 33, 40, 6), Ink);
-            Fill(g, new RectangleF(o.X - 19, o.Y - 32, 38 * Math.Clamp(p.Hp / 100f, 0, 1), 4), p.Id == id ? Gold : Leaf);
-            Caption(g, p.Name + (p.Id == id ? " · 나" : ""), o.X - 95, o.Y + 18, 190, 24, 14, Cream, true, true);
+            Fill(g, new RectangleF(o.X - 19, o.Y - 32, 38 * Math.Clamp(p.Hp / 100f, 0, 1), 4), PlayerColors[i]);
+            string tag = p.Name + (p.Id == id ? " · 나" : "");
+            Caption(g, tag, o.X - 94, o.Y + 20, 190, 24, 14, Ink, true, true);
+            Caption(g, tag, o.X - 95, o.Y + 19, 190, 24, 14, p.Id == id ? Gold : Cream, true, true);
         }
 
         foreach (var b in bullets)
@@ -771,7 +868,8 @@ sealed class ArenaWindow : Form
             float y = 260 + i * 49;
             Fill(g, new RectangleF(60, y, 836, 45), Pine);
             Caption(g, v.Rank > 0 ? v.Rank + "위" : "—", 72, y, 69, 45, 18, Cream, true);
-            Caption(g, v.Name + (v.Id == id ? " (나)" : "") + (v.Left ? " · 이탈" : ""), 135, y, 370, 45, 18, Cream);
+            Sprite(g, Portrait(v.Character), new RectangleF(135, y + 4, 37, 37));
+            Caption(g, v.Name + (v.Id == id ? " (나)" : "") + (v.Left ? " · 이탈" : ""), 178, y, 332, 45, 18, Cream);
             Caption(g, v.Kills.ToString(), 510, y, 120, 45, 18, Cream, false, true);
             Caption(g, v.Hp.ToString(), 642, y, 120, 45, 18, Cream, false, true);
             Caption(g, "+" + v.Points, 774, y, 117, 45, 19, Leaf, true, true);
@@ -788,11 +886,12 @@ sealed class ArenaWindow : Form
             crate.Dispose();
             foreach (var icon in itemIcons.Values)
                 icon.Dispose();
-            hitFox.Dispose();
+            foreach (var face in portraits.Values)
+                face.Dispose();
+            foreach (var flash in flashes.Values)
+                flash.Dispose();
             hitSound?.Dispose();
             hitAudio?.Dispose();
-            foreach (var fox in foxes)
-                fox.Dispose();
             foreach (var face in fonts.Values)
                 face.Dispose();
             left.Dispose();

@@ -5,7 +5,7 @@ namespace AnimalFighter.Client
     static class ArenaArt
     {
         internal static readonly Color Ink = Tint(0x102522), Night = Tint(0x142E29), Pine = Tint(0x214139), Moss = Tint(0x506E53), Cream = Tint(0xFAE8B3), Fog = Tint(0xB8CAB4), Honey = Tint(0xFFB84B), Leaf = Tint(0xAFDB80);
-        internal static readonly Color[] Coats =
+        internal static readonly Color[] PlayerColors =
         {
             Tint(0xEC8848),
             Tint(0x77BEBC),
@@ -14,14 +14,21 @@ namespace AnimalFighter.Client
         };
         public static Color Tint(int n) => new Color32((byte)(n >> 16), (byte)(n >> 8), (byte)n, 255);
 
-        public static Texture2D Tile(string[] rows)
+        public static Texture2D Tile(string[] rows) => Sprite(rows, pixel => ArenaTiles.Color(pixel), false);
+
+        public static Texture2D CharacterSprite(string id, bool hit = false) =>
+            Sprite(CharacterArt.Rows(id), CharacterArt.Color, hit);
+
+        static Texture2D Sprite(string[] rows, System.Func<char, int> palette, bool hit)
         {
             var texture = new Texture2D(rows[0].Length, rows.Length, TextureFormat.RGBA32, false);
             for (int y = 0; y < rows.Length; y++)
                 for (int x = 0; x < rows[y].Length; x++)
                 {
                     char pixel = rows[y][x];
-                    Color color = pixel == '.' ? Color.clear : Tint(ArenaTiles.Color(pixel));
+                    Color color = pixel == '.' ? Color.clear : Tint(palette(pixel));
+                    if (hit && pixel != '.')
+                        color = Color.Lerp(color, Color.white, .68f);
                     texture.SetPixel(x, texture.height - 1 - y, color);
                 }
             texture.filterMode = FilterMode.Point;
@@ -29,38 +36,22 @@ namespace AnimalFighter.Client
             return texture;
         }
 
-        public static Texture2D Fox(Color coat)
+        public static Texture2D GuardRing()
         {
-            var lines = FoxPattern.Rows;
-            var tex = new Texture2D(17, 16, TextureFormat.RGBA32, false);
-            for (int y = 0; y < lines.Length; y++)
-                for (int x = 0; x < lines[y].Length; x++)
+            const int side = 32;
+            var tex = new Texture2D(side, side, TextureFormat.RGBA32, false);
+            for (int y = 0; y < side; y++)
+                for (int x = 0; x < side; x++)
                 {
-                    Color color;
-                    switch (lines[y][x])
-                    {
-                        case '#':
-                            color = Ink;
-                            break;
-                        case 'o':
-                            color = coat;
-                            break;
-                        case 'c':
-                            color = Color.Lerp(coat, Ink, .23f);
-                            break;
-                        case 'w':
-                            color = Cream;
-                            break;
-                        default:
-                            color = Color.clear;
-                            break;
-                    }
-
-                    tex.SetPixel(x, tex.height - 1 - y, color);
+                    float r = new Vector2(x - 15.5f, y - 15.5f).magnitude;
+                    var color = Color.clear;
+                    if (r >= 13.5f && r < 15.5f)
+                        color = r < 14.5f ? Tint(0x438B84) : Tint(0xA2FFE3);
+                    tex.SetPixel(x, y, color);
                 }
 
             tex.filterMode = FilterMode.Point;
-            tex.Apply();
+            tex.Apply(false, true);
             return tex;
         }
 
