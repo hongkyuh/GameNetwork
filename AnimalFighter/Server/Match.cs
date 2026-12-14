@@ -13,6 +13,9 @@ public sealed class Match
     private const float HalfWidth = 10f, HalfHeight = 6f, PlayerRadius = 0.45f;
     private const float BulletRadius = 0.18f;
     private const int ShotDamage = 20;
+    private const int BuffTicks = 3 * TicksPerSecond;
+    private const float PickupRange = 0.7f;
+    private static readonly string[] ItemKinds = { "heal", "speed", "rapid", "large" };
     private static readonly Vector2[] Starts =
     {
         new(-6, -3), new(6, -3), new(-6, 3), new(6, 3)
@@ -20,7 +23,9 @@ public sealed class Match
 
     private sealed class Fighter
     {
-        public int Id, Hp = 100, Kills, LastSeq = -1, LastShot = -30, OutTick = -1;
+        public int Id, Hp = 100, Kills, LastSeq = -1, OutTick = -1;
+        public int SpeedUntil, RapidUntil, LargeUntil;
+        public float LastShot = -30;
         public string Name = "";
         public Vector2 Position, Move, Facing = Vector2.UnitY;
         public bool FireHeld, FirePressed, Leaving, Left;
@@ -37,7 +42,10 @@ public sealed class Match
 
     private readonly Dictionary<int, Fighter> fighters = new();
     private readonly List<Shot> shots = new();
-    private int nextShotId;
+    private readonly List<Pickup> items = new();
+    private int nextShotId, nextItemId;
+    public IReadOnlyList<Pickup> Items => items;
+    public List<PickupEvent> PickupsThisTick { get; } = new();
     public IReadOnlyList<Obstacle> Obstacles { get; } = new Obstacle[]
     {
         new(-3.5f, -1.5f, 1.4f), new(3.5f, -1.5f, 1.4f),
@@ -58,7 +66,10 @@ public sealed class Match
     public List<PlayerView> Players => fighters.Values.Select(p => new PlayerView
     {
         Id = p.Id, Name = p.Name, X = p.Position.X, Y = p.Position.Y,
-        Hp = p.Hp, Alive = p.Alive, Ready = true, Dx = (int)p.Facing.X, Dy = (int)p.Facing.Y
+        Hp = p.Hp, Alive = p.Alive, Ready = true, Dx = (int)p.Facing.X, Dy = (int)p.Facing.Y,
+        SpeedTicks = p.Alive ? Math.Max(0, p.SpeedUntil - Tick) : 0,
+        RapidTicks = p.Alive ? Math.Max(0, p.RapidUntil - Tick) : 0,
+        LargeTicks = p.Alive ? Math.Max(0, p.LargeUntil - Tick) : 0
     }).ToList();
 
     public List<BulletView> Bullets => shots.Select(s => new BulletView
@@ -97,8 +108,11 @@ public sealed class Match
     public void Step()
     {
         HitsThisTick.Clear();
+        PickupsThisTick.Clear();
         if (Finished) return;
         Tick++;
+        if (Tick % (10 * TicksPerSecond) == 0 && Tick < EndTick && items.Count < 2)
+            SpawnItem();
         foreach (var p in fighters.Values)
         {
             if (!p.Alive) continue;
@@ -111,15 +125,26 @@ public sealed class Match
             }
             if (p.Move != Vector2.Zero)
             {
-                p.Position = Move(p.Position, Vector2.Normalize(p.Move) * (4f / TicksPerSecond));
+                float speed = Tick <= p.SpeedUntil ? 5f : 4f;
+                p.Position = Move(p.Position, Vector2.Normalize(p.Move) * (speed / TicksPerSecond));
             }
-            if ((p.FireHeld || p.FirePressed) && Tick - p.LastShot >= (Sudden ? 6 : 12))
+        }
+        CollectItems();
+        foreach (var p in fighters.Values)
+        {
+            if (!p.Alive) continue;
+            float interval = Sudden ? 6 : 12;
+            if (Tick < p.RapidUntil) interval *= .75f;
+            float nextShot = p.LastShot + interval;
+            if ((p.FireHeld || p.FirePressed) && Tick >= nextShot)
             {
-                p.LastShot = Tick;
+                // 서든데스 속사는 4.5틱 간격이므로 연사 중 남은 반 틱을 다음 발에 반영한다.
+                p.LastShot = Tick - nextShot < 1 ? nextShot : Tick;
                 shots.Add(new Shot
                 {
                     Id = ++nextShotId, Owner = p.Id, Position = p.Position,
-                    Direction = Vector2.Normalize(p.Facing), Radius = BulletRadius
+                    Direction = Vector2.Normalize(p.Facing),
+                    Radius = Tick < p.LargeUntil ? BulletRadius * 1.5f : BulletRadius
                 });
             }
             p.FirePressed = false;
@@ -128,6 +153,64 @@ public sealed class Match
         StepShots();
         ApplyDamage();
         if (Tick == EndTick || fighters.Values.Count(p => p.Alive) <= 1) Finish();
+    }
+
+    private void SpawnItem()
+    {
+        var choices = ItemKinds.Where(kind => items.All(item => item.Kind != kind)).ToArray();
+        string kind = choices[Random.Shared.Next(choices.Length)];
+        float limit = SafeRadius > 0 ? SafeRadius - .4f : HalfWidth;
+        float rangeX = Math.Min(limit, HalfWidth - 1);
+        float rangeY = Math.Min(limit, HalfHeight - 1);
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            var position = new Vector2((Random.Shared.NextSingle() * 2 - 1) * rangeX,
+                                       (Random.Shared.NextSingle() * 2 - 1) * rangeY);
+            if (SafeRadius > 0 && position.LengthSquared() > limit * limit) continue;
+            if (TryPlaceItem(kind, position)) return;
+        }
+    }
+
+    internal bool TryPlaceItem(string kind, Vector2 position)
+    {
+        if (items.Count >= 2 || !ItemKinds.Contains(kind)) return false;
+        if (Math.Abs(position.X) > HalfWidth - .4f || Math.Abs(position.Y) > HalfHeight - .4f) return false;
+        if (Obstacles.Any(box => Math.Abs(position.X - box.X) < box.Size / 2 + .5f
+                             && Math.Abs(position.Y - box.Y) < box.Size / 2 + .5f)) return false;
+        if (items.Any(item => Vector2.DistanceSquared(new(item.X, item.Y), position) < 1.44f)) return false;
+        if (fighters.Values.Any(p => p.Alive && Vector2.DistanceSquared(p.Position, position) < 1)) return false;
+        items.Add(new Pickup(++nextItemId, kind, position.X, position.Y));
+        return true;
+    }
+
+    private void CollectItems()
+    {
+        for (int i = items.Count - 1; i >= 0; i--)
+        {
+            var item = items[i];
+            var position = new Vector2(item.X, item.Y);
+            Fighter? receiver = null;
+            float nearest = PickupRange * PickupRange;
+            foreach (var p in fighters.Values)
+            {
+                if (!p.Alive || (item.Kind == "heal" && p.Hp == 100)) continue;
+                float distance = Vector2.DistanceSquared(p.Position, position);
+                if (distance > nearest || (distance == nearest && receiver != null && p.Id > receiver.Id)) continue;
+                nearest = distance;
+                receiver = p;
+            }
+            if (receiver == null) continue;
+            int before = receiver.Hp;
+            switch (item.Kind)
+            {
+                case "heal": receiver.Hp = Math.Min(100, before + 25); break;
+                case "speed": receiver.SpeedUntil = Tick + BuffTicks; break;
+                case "rapid": receiver.RapidUntil = Tick + BuffTicks; break;
+                case "large": receiver.LargeUntil = Tick + BuffTicks; break;
+            }
+            items.RemoveAt(i);
+            PickupsThisTick.Add(new PickupEvent(receiver.Id, item.Kind, item.X, item.Y, receiver.Hp - before));
+        }
     }
 
     private Vector2 Move(Vector2 position, Vector2 delta)

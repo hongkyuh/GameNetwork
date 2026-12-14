@@ -163,7 +163,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
         Broadcast(waiting, new
         {
             Type = "start", RoomId = waiting.Id, match.MatchId, match.MapId, match.Tick,
-            match.Remaining, match.Players, match.SafeRadius, match.Obstacles
+            match.Remaining, match.Players, match.SafeRadius, match.Obstacles, match.Items
         });
         Console.WriteLine($"[시작] 방 {waiting.Id}, {match.MatchId}, {waiting.Members.Count}명");
     }
@@ -236,6 +236,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
                 {
                     if (room.Game is not { } game) continue;
                     game.Step();
+                    if (game.PickupsThisTick.Count > 0)
+                        Broadcast(room, new { Type = "pickup", game.MatchId, game.Tick, Pickups = game.PickupsThisTick });
                     if (game.HitsThisTick.Count > 0)
                         Broadcast(room, new { Type = "hit", game.MatchId, game.Tick, Hits = game.HitsThisTick });
                     if (game.Finished)
@@ -245,7 +247,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
                     }
                     var data = JsonSerializer.SerializeToUtf8Bytes(new
                     {
-                        Type = "state", game.MatchId, game.MapId, game.Tick, game.Remaining, game.Sudden, game.SafeRadius, game.Players, game.Bullets
+                        Type = "state", game.MatchId, game.MapId, game.Tick, game.Remaining, game.Sudden,
+                        game.SafeRadius, game.Players, game.Bullets, game.Items
                     }, PacketHelper.Json);
                     foreach (var peer in room.Members)
                         if (peer.Endpoint != null) snapshots.Add((data, peer.Endpoint));

@@ -7,6 +7,7 @@
     <RootNamespace>AnimalFighter</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AnimalFighter.MatchChecks" />
     <PackageReference Include="MySqlConnector" Version="2.4.0" />
     <None Update="dbsettings*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

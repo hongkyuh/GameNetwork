@@ -17,6 +17,7 @@ namespace AnimalFighter.Client
     public class Player
     {
         public int Id, Hp, Dx, Dy;
+        public int SpeedTicks, RapidTicks, LargeTicks;
         public string Name;
         public float X, Y;
         public bool Alive, Ready;
@@ -33,6 +34,22 @@ namespace AnimalFighter.Client
     public class Obstacle
     {
         public float X, Y, Size;
+    }
+
+    [Serializable]
+    public class Pickup
+    {
+        public int Id;
+        public string Kind;
+        public float X, Y;
+    }
+
+    [Serializable]
+    public class PickupEvent
+    {
+        public int Id, Amount;
+        public string Kind;
+        public float X, Y;
     }
 
     [Serializable]
@@ -61,6 +78,8 @@ namespace AnimalFighter.Client
         public Player[] Players;
         public Bullet[] Bullets;
         public Obstacle[] Obstacles;
+        public Pickup[] Items;
+        public PickupEvent[] Pickups;
         public HitEvent[] Hits;
         public Score[] Results;
 #if UNITY_5_3_OR_NEWER

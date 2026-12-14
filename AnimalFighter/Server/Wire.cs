@@ -3,6 +3,7 @@ namespace AnimalFighter;
 public sealed class PlayerView
 {
     public int Id, Hp, Dx, Dy;
+    public int SpeedTicks, RapidTicks, LargeTicks;
     public string Name = "";
     public float X, Y;
     public bool Alive, Ready;
@@ -15,6 +16,8 @@ public sealed class BulletView
 }
 
 public sealed record Obstacle(float X, float Y, float Size);
+public sealed record Pickup(int Id, string Kind, float X, float Y);
+public sealed record PickupEvent(int Id, string Kind, float X, float Y, int Amount);
 
 public sealed class HitEvent
 {

@@ -44,6 +44,9 @@ sealed class ArenaWindow : Form
     readonly Dictionary<(int, bool), Font> fonts = new();
     readonly Bitmap terrain = CreateTerrain();
     readonly Bitmap crate = CreateTile(ArenaTiles.Crate);
+    readonly Dictionary<string, Bitmap> itemIcons = new[] { "heal", "speed", "rapid", "large" }
+        .ToDictionary(kind => kind, kind => CreateTile(ArenaTiles.Icon(kind)));
+    readonly List<(PickupEvent Event, double Time)> collected = new();
     readonly Bitmap[] foxes = Coats.Select(CreateFox).ToArray();
     readonly Bitmap hitFox = CreateFox(Color.FromArgb(255, 246, 196));
     readonly CombatFeedback feedback = new CombatFeedback();
@@ -68,6 +71,7 @@ sealed class ArenaWindow : Form
     Player[] room = Array.Empty<Player>(), fighters = Array.Empty<Player>();
     Bullet[] bullets = Array.Empty<Bullet>();
     Obstacle[] obstacles = Array.Empty<Obstacle>();
+    Pickup[] items = Array.Empty<Pickup>();
     Score[] scores = Array.Empty<Score>();
     string matchId, token, outcome, notice = "";
     int id, required = 2, capacity = 4, sequence, tick = -1, remaining;
@@ -75,6 +79,7 @@ sealed class ArenaWindow : Form
     float safeRadius = -1;
     long nextSend, previousFrame;
     int lastHitTick = -1;
+    int lastPickupTick = -1;
     double showResultAt;
     double Now => elapsed.Elapsed.TotalSeconds;
     float ScaleFactor => Math.Min(ClientSize.Width / (float)WidthUnits, ClientSize.Height / (float)HeightUnits);
@@ -239,6 +244,7 @@ sealed class ArenaWindow : Form
         Text = "Animal Fighter";
         held.Clear();
         feedback.Reset();
+        collected.Clear();
         showResultAt = 0;
         LayoutScreen();
     }
@@ -263,6 +269,8 @@ sealed class ArenaWindow : Form
             return;
         double seconds = Now;
         feedback.Prune(seconds);
+        while (collected.Count > 0 && seconds - collected[0].Time >= .75)
+            collected.RemoveAt(0);
         if (showResultAt > 0)
         {
             if (seconds >= showResultAt)
@@ -286,6 +294,7 @@ sealed class ArenaWindow : Form
                 safeRadius = state.SafeRadius;
                 fighters = state.Players ?? Array.Empty<Player>();
                 bullets = state.Bullets ?? Array.Empty<Bullet>();
+                items = state.Items ?? Array.Empty<Pickup>();
             }
         }
 
@@ -337,16 +346,27 @@ sealed class ArenaWindow : Form
                 safeRadius = -1;
                 sudden = false;
                 lastHitTick = -1;
+                lastPickupTick = -1;
+                collected.Clear();
                 showResultAt = 0;
                 feedback.Reset();
                 fighters = p.Players ?? Array.Empty<Player>();
                 obstacles = p.Obstacles ?? Array.Empty<Obstacle>();
+                items = p.Items ?? Array.Empty<Pickup>();
                 bullets = Array.Empty<Bullet>();
                 held.Clear();
                 positions.Clear();
                 previousFrame = elapsed.ElapsedMilliseconds;
                 nextSend = 0;
                 break;
+            case "pickup":
+                if (view != View.Game || showResultAt > 0 || p.MatchId != matchId ||
+                    p.Tick <= lastPickupTick || p.Pickups == null) return;
+                lastPickupTick = p.Tick;
+                foreach (var pickup in p.Pickups)
+                    collected.Add((pickup, Now));
+                Invalidate();
+                return;
             case "hit":
                 if (view == View.Game && showResultAt == 0 && p.MatchId == matchId && p.Tick > lastHitTick && p.Hits != null)
                 {
@@ -590,6 +610,15 @@ sealed class ArenaWindow : Form
             g.FillRegion(shade, zone);
         }
 
+        foreach (var item in items)
+        {
+            if (!itemIcons.TryGetValue(item.Kind, out var icon)) continue;
+            var point = Point(item.X, item.Y);
+            float bob = 2 * MathF.Sin((float)now * 4 + item.Id);
+            Fill(g, new RectangleF(point.X - 13, point.Y + 12, 26, 5), Color.FromArgb(110, Ink));
+            Sprite(g, icon, new RectangleF(point.X - 17, point.Y - 19 + bob, 34, 34));
+        }
+
         foreach (var p in fighters.Where(p => p.Alive))
         {
             PointF pos = positions.TryGetValue(p.Id, out var smooth) ? smooth : new PointF(p.X, p.Y);
@@ -612,7 +641,8 @@ sealed class ArenaWindow : Form
             float radius = b.Radius > 0 ? b.Radius * Field.Width / 20 : 7.5f;
             Fill(g, new RectangleF(o.X - radius, o.Y - radius, radius * 2, radius * 2), Ink);
             float core = radius * .6f;
-            Fill(g, new RectangleF(o.X - core, o.Y - core, core * 2, core * 2), Gold);
+            Fill(g, new RectangleF(o.X - core, o.Y - core, core * 2, core * 2), radius > 9 ? Ember : Gold);
+            Fill(g, new RectangleF(o.X - core + 1, o.Y - core + 1, core * .7f, core * .7f), Cream);
         }
 
         if (sudden)
@@ -629,10 +659,50 @@ sealed class ArenaWindow : Form
             DrawImpact(g, Point(hit.X, hit.Y), age, hit.Damage, hit.Knockout, hit.Id == id);
         }
         if (ownHit > 0) DrawHitCorners(g, ownHit);
+        foreach (var entry in collected)
+            DrawPickup(g, entry.Event, (float)(now - entry.Time));
 
-        int hp = Array.Find(fighters, p => p.Id == id)?.Hp ?? 0;
+        var player = Array.Find(fighters, p => p.Id == id);
+        int hp = player?.Hp ?? 0;
+        if (hp > 0) DrawBuffs(g, player);
         Caption(g, hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중", 60, 589, 490, 48, 20, ownHit > 0 ? Ember : hp > 0 ? Cream : Gold, true);
         Caption(g, $"생존   {fighters.Count(p => p.Alive)} / {fighters.Length}", 713, 589, 183, 48, 19, Fog, false, true);
+    }
+
+    void DrawPickup(Graphics g, PickupEvent pickup, float age)
+    {
+        var at = Point(pickup.X, pickup.Y);
+        float x = Math.Clamp(at.X - 51, Field.Left + 5, Field.Right - 107);
+        float y = at.Y + 52 - 18 * age;
+        if (at.Y + 80 > Field.Bottom)
+            y = at.Y - 78 - 18 * age;
+        int alpha = (int)(255 * Math.Clamp((.75f - age) / .23f, 0, 1));
+        var tint = TileColor(ArenaTiles.Accent(pickup.Kind));
+        string label = pickup.Kind == "heal" ? $"+{pickup.Amount} HP" : ArenaTiles.Label(pickup.Kind);
+        Fill(g, new RectangleF(x, y, 102, 28), Color.FromArgb(alpha * 9 / 10, Ink));
+        Caption(g, label, x, y, 102, 28, 17, Color.FromArgb(alpha, tint), true, true);
+    }
+
+    void DrawBuffs(Graphics g, Player player)
+    {
+        int count = (player.SpeedTicks > 0 ? 1 : 0) + (player.RapidTicks > 0 ? 1 : 0) + (player.LargeTicks > 0 ? 1 : 0);
+        float x = 480 - count * 74;
+        DrawBuff("speed", player.SpeedTicks);
+        DrawBuff("rapid", player.RapidTicks);
+        DrawBuff("large", player.LargeTicks);
+
+        void DrawBuff(string kind, int ticks)
+        {
+            if (ticks <= 0) return;
+            var tint = TileColor(ArenaTiles.Accent(kind));
+            Sprite(g, itemIcons[kind], new RectangleF(x + 3, 599, 26, 26));
+            Caption(g, ArenaTiles.Label(kind), x + 34, 592, 57, 36, 16, tint, true);
+            string time = $"{Math.Ceiling(ticks / 3d) / 10:0.0}초";
+            Caption(g, time, x + 88, 592, 58, 36, 16, Cream, true);
+            Fill(g, new RectangleF(x + 34, 627, 97, 3), Pine);
+            Fill(g, new RectangleF(x + 34, 627, 97 * Math.Clamp(ticks / 90f, 0, 1), 3), tint);
+            x += 148;
+        }
     }
 
     void DrawSuddenIntro(Graphics g, float opacity)
@@ -716,6 +786,8 @@ sealed class ArenaWindow : Form
             connection?.Dispose();
             terrain.Dispose();
             crate.Dispose();
+            foreach (var icon in itemIcons.Values)
+                icon.Dispose();
             hitFox.Dispose();
             hitSound?.Dispose();
             hitAudio?.Dispose();

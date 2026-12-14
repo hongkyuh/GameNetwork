@@ -22,12 +22,15 @@ namespace AnimalFighter.Client
         bool connecting, sudden, readyPending;
         float nextInput, safeRadius = -1;
         float resultAt = -1, lastKnockout = -1;
-        int lastHitTick = -1;
+        int lastHitTick = -1, lastPickupTick = -1;
         readonly CombatFeedback feedback = new CombatFeedback();
         static readonly Color Ember = new Color32(255, 112, 68, 255);
         static readonly Color Signal = new Color32(119, 43, 34, 255);
         Player[] room = Array.Empty<Player>(), players = Array.Empty<Player>();
         Obstacle[] obstacles = Array.Empty<Obstacle>();
+        Pickup[] items = Array.Empty<Pickup>();
+        readonly Dictionary<string, Texture2D> itemIcons = new Dictionary<string, Texture2D>();
+        readonly List<(PickupEvent Item, float Started)> collected = new List<(PickupEvent, float)>();
         Bullet[] bullets = Array.Empty<Bullet>();
         Score[] scores = Array.Empty<Score>();
         readonly Dictionary<int, Vector2> positions = new Dictionary<int, Vector2>();
@@ -72,6 +75,8 @@ namespace AnimalFighter.Client
                 udpPort = 7778;
             grass = Meadow();
             crate = Tile(ArenaTiles.Crate);
+            foreach (string kind in new[] { "heal", "speed", "rapid", "large" })
+                itemIcons.Add(kind, Tile(ArenaTiles.Icon(kind)));
             hitFox = Fox(Cream);
             for (int i = 0; i < foxes.Length; i++)
                 foxes[i] = Fox(Coats[i]);
@@ -97,6 +102,7 @@ namespace AnimalFighter.Client
             connecting = false;
             readyPending = false;
             feedback.Reset();
+            collected.Clear();
             resultAt = lastKnockout = -1;
             page = Page.Connect;
             note = reason;
@@ -120,6 +126,9 @@ namespace AnimalFighter.Client
             string snapshot = net.TakeSnapshot();
             float now = Time.unscaledTime;
             feedback.Prune(now);
+            for (int i = collected.Count - 1; i >= 0; i--)
+                if (now - collected[i].Started >= .75f)
+                    collected.RemoveAt(i);
             if (resultAt >= 0)
             {
                 if (now >= resultAt)
@@ -137,6 +146,7 @@ namespace AnimalFighter.Client
                     lastTick = state.Tick;
                     players = state.Players ?? Array.Empty<Player>();
                     bullets = state.Bullets ?? Array.Empty<Bullet>();
+                    items = state.Items ?? Array.Empty<Pickup>();
                     remaining = state.Remaining;
                     sudden = state.Sudden;
                     feedback.SetSudden(sudden, now);
@@ -188,6 +198,9 @@ namespace AnimalFighter.Client
                 case "start":
                     matchId = packet.MatchId;
                     obstacles = packet.Obstacles ?? Array.Empty<Obstacle>();
+                    items = packet.Items ?? Array.Empty<Pickup>();
+                    collected.Clear();
+                    lastPickupTick = -1;
                     players = packet.Players ?? Array.Empty<Player>();
                     page = Page.Play;
                     remaining = 120;
@@ -201,6 +214,14 @@ namespace AnimalFighter.Client
                     lastHitTick = -1;
                     bullets = Array.Empty<Bullet>();
                     positions.Clear();
+                    break;
+                case "pickup":
+                    if (packet.MatchId != matchId || page != Page.Play || resultAt >= 0 ||
+                        packet.Tick <= lastPickupTick || packet.Pickups == null)
+                        return;
+                    lastPickupTick = packet.Tick;
+                    foreach (var pickup in packet.Pickups)
+                        collected.Add((pickup, Time.unscaledTime));
                     break;
                 case "hit":
                     if (packet.MatchId != matchId || page != Page.Play || resultAt >= 0 ||
@@ -252,6 +273,8 @@ namespace AnimalFighter.Client
         {
             net?.Dispose();
             Destroy(crate);
+            foreach (var icon in itemIcons.Values)
+                Destroy(icon);
         }
 
         void OnGUI()
@@ -390,6 +413,17 @@ namespace AnimalFighter.Client
             }
             if (safeRadius >= 0)
                 Zone();
+            foreach (var item in items)
+            {
+                if (!itemIcons.TryGetValue(item.Kind, out var icon))
+                    continue;
+                Vector2 pos = Point(item.X, item.Y);
+                float lift = 2 * Mathf.Sin(4 * now + item.Id);
+                Box(new Rect(pos.x - 12, pos.y + 14, 24, 4), Opacity(Ink, .55f));
+                GUI.DrawTexture(new Rect(pos.x - 17, pos.y - 17 - lift, 34, 34), icon);
+                Box(new Rect(pos.x + 12, pos.y - 18 - lift, 3, 7), Cream);
+                Box(new Rect(pos.x + 10, pos.y - 16 - lift, 7, 3), Cream);
+            }
             foreach (var p in players)
             {
                 if (!p.Alive)
@@ -419,6 +453,7 @@ namespace AnimalFighter.Client
                 Box(new Rect(v.x - radius + 3, v.y - radius + 3, radius * .6f, 3), Cream);
             }
 
+            DrawPickups(now);
             DrawImpacts(now);
             float intro = feedback.Intro(now);
             if (sudden && intro > 0)
@@ -437,12 +472,57 @@ namespace AnimalFighter.Client
                 if (p.Alive)
                     alive++;
                 if (p.Id == me)
+                {
                     hp = p.Hp;
+                    if (p.Alive)
+                        DrawBuffs(p);
+                }
             }
 
             string status = hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중";
             Text(new Rect(65, 592, 370, 36), status, 20, hp > 0 ? Cream : Honey, true);
             Text(new Rect(481, 592, 414, 36), "생존   " + alive + " / " + players.Length, 19, Fog, false, TextAnchor.MiddleRight);
+        }
+
+        void DrawBuffs(Player player)
+        {
+            int count = (player.SpeedTicks > 0 ? 1 : 0) + (player.RapidTicks > 0 ? 1 : 0)
+                + (player.LargeTicks > 0 ? 1 : 0);
+            float x = field.center.x - count * 77;
+            DrawBuff("speed", player.SpeedTicks);
+            DrawBuff("rapid", player.RapidTicks);
+            DrawBuff("large", player.LargeTicks);
+
+            void DrawBuff(string kind, int ticks)
+            {
+                if (ticks <= 0)
+                    return;
+                Color accent = Tint(ArenaTiles.Accent(kind));
+                Box(new Rect(x, 594, 148, 34), Ink);
+                GUI.DrawTexture(new Rect(x + 5, 598, 24, 24), itemIcons[kind]);
+                Text(new Rect(x + 34, 594, 69, 31), ArenaTiles.Label(kind), 16, Cream, true);
+                string remainingTime = (Mathf.CeilToInt(ticks / 3f) / 10f).ToString("0.0") + "초";
+                Text(new Rect(x + 101, 594, 40, 31), remainingTime, 15, accent, true, TextAnchor.MiddleRight);
+                Box(new Rect(x, 625, 148 * Mathf.Clamp01(ticks / 90f), 3), accent);
+                x += 154;
+            }
+        }
+
+        void DrawPickups(float now)
+        {
+            foreach (var (item, started) in collected)
+            {
+                float age = now - started;
+                float alpha = Mathf.Clamp01((.75f - age) / .25f);
+                string message = item.Kind == "heal" ? "+" + item.Amount + " HP" : ArenaTiles.Label(item.Kind);
+                Vector2 pos = Point(item.X, item.Y);
+                float x = Mathf.Clamp(pos.x - 65, field.x, field.xMax - 130);
+                float y = pos.y - 87 - 28 * age;
+                if (pos.y - field.y < 110)
+                    y = pos.y + 42 + 28 * age;
+                Box(new Rect(x + 15, y, 100, 27), Opacity(Ink, .9f * alpha));
+                Text(new Rect(x, y, 130, 27), message, 17, Opacity(Tint(ArenaTiles.Accent(item.Kind)), alpha), true, TextAnchor.MiddleCenter);
+            }
         }
 
         static Color Opacity(Color color, float alpha)
