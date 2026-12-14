@@ -6,7 +6,7 @@ using System.Threading.Channels;
 
 namespace AnimalFighter;
 
-internal sealed class GameServer(int required, string map, ResultStore store)
+internal sealed class GameServer(int minimumPlayers, int roomCapacity, string map, ResultStore store)
 {
     private sealed class Room(int id)
     {
@@ -45,7 +45,7 @@ internal sealed class GameServer(int required, string map, ResultStore store)
         using var udp = new UdpClient(new IPEndPoint(bind, udpPort));
         var listener = new TcpListener(bind, tcpPort);
         listener.Start();
-        Console.WriteLine($"애니멀 파이터 | TCP {tcpPort}, UDP {udpPort} | {required}명 준비 | {map}");
+        Console.WriteLine($"애니멀 파이터 | TCP {tcpPort}, UDP {udpPort} | 최소 {minimumPlayers}명, 정원 {roomCapacity}명 | {map}");
         var saves = SaveResultsAsync();
         var loops = new[] { AcceptAsync(listener, running.Token), ReceiveInputsAsync(udp, running.Token), TickAsync(udp, running.Token) };
         try
@@ -134,7 +134,7 @@ internal sealed class GameServer(int required, string map, ResultStore store)
                 Error(peer, "이미 접속 중인 닉네임입니다.");
                 return;
             }
-            var room = rooms.FirstOrDefault(r => r.Game == null && r.Members.Count < required);
+            var room = rooms.FirstOrDefault(r => r.Game == null && r.Members.Count < roomCapacity);
             if (room == null)
             {
                 room = new Room(++nextRoom);
@@ -151,7 +151,7 @@ internal sealed class GameServer(int required, string map, ResultStore store)
         if (peer.Ready == packet.Ready) return;
         peer.Ready = packet.Ready;
         RoomState(waiting);
-        if (waiting.Members.Count != required || !waiting.Members.All(p => p.Ready)) return;
+        if (waiting.Members.Count < minimumPlayers || !waiting.Members.All(p => p.Ready)) return;
 
         var match = new Match(Guid.NewGuid().ToString("N"), waiting.Members.Select(p => (p.Id, p.Name)).ToList(), map);
         waiting.Game = match;
@@ -184,7 +184,7 @@ internal sealed class GameServer(int required, string map, ResultStore store)
 
     private void RoomState(Room room) => Broadcast(room, new
     {
-        Type = "room", RoomId = room.Id, Required = required, MapId = map, HostId = room.Members[0].Id,
+        Type = "room", RoomId = room.Id, Required = minimumPlayers, Capacity = roomCapacity, MapId = map, HostId = room.Members[0].Id,
         Players = room.Members.Select(p => new { p.Id, p.Name, p.Ready }).ToArray()
     });
 

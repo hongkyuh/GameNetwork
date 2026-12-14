@@ -18,7 +18,7 @@ namespace AnimalFighter.Client
         Page page;
         ArenaConnection net;
         string nickname, host, note = "", token, matchId, outcome;
-        int me, required = 2, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
+        int me, required = 2, capacity = 4, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
         bool connecting, sudden, readyPending;
         float nextInput, safeRadius = -1;
         Player[] room = Array.Empty<Player>(), players = Array.Empty<Player>();
@@ -153,6 +153,7 @@ namespace AnimalFighter.Client
                 case "room":
                     room = packet.Players ?? Array.Empty<Player>();
                     required = packet.Required;
+                    capacity = Mathf.Max(required, packet.Capacity);
                     readyPending = false;
                     break;
                 case "start":
@@ -273,10 +274,10 @@ namespace AnimalFighter.Client
         void Controls() => Text(new Rect(52, 590, 854, 43), "WASD / 방향키    이동·조준         SPACE    기본 공격", 16, Fog);
         void DrawLobby()
         {
-            Title("대기실   /   " + room.Length + "명 입장");
-            Text(new Rect(55, 118, 840, 52), "참가자 전원이 준비하면 경기가 시작됩니다.", 24, Cream);
+            Title($"대기실   /   {room.Length}명 입장 · 정원 {capacity}명");
+            Text(new Rect(55, 118, 840, 52), $"{required}명 이상 입장하고 모두 준비하면 시작합니다.", 24, Cream);
             bool mineReady = false;
-            for (int i = 0; i < Mathf.Max(required, room.Length); i++)
+            for (int i = 0; i < capacity; i++)
             {
                 float y = 183 + i * 69;
                 Rect row = new Rect(55, y, 850, 58);

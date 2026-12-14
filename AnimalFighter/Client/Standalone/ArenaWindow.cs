@@ -62,7 +62,7 @@ sealed class ArenaWindow : Form
     Bullet[] bullets = Array.Empty<Bullet>();
     Score[] scores = Array.Empty<Score>();
     string matchId, token, outcome, notice = "";
-    int id, required = 2, sequence, tick = -1, remaining;
+    int id, required = 2, capacity = 4, sequence, tick = -1, remaining;
     bool connecting, readyPending, sudden;
     float safeRadius = -1;
     long nextSend, previousFrame;
@@ -296,6 +296,7 @@ sealed class ArenaWindow : Form
             case "room":
                 room = p.Players ?? Array.Empty<Player>();
                 required = p.Required;
+                capacity = Math.Max(required, p.Capacity);
                 readyPending = false;
                 break;
             case "start":
@@ -417,7 +418,7 @@ sealed class ArenaWindow : Form
         }
 
         Caption(g, "ANIMAL FIGHTER", 54, 26, 800, 66, 46, Cream, true);
-        string title = view == View.Connect ? "애니멀 파이터   /   온라인 배틀로얄" : view == View.Lobby ? "대기실   /   " + room.Length + "명 입장" : "경기 결과";
+        string title = view == View.Connect ? "애니멀 파이터   /   온라인 배틀로얄" : view == View.Lobby ? $"대기실   /   {room.Length} / {capacity}명" : "경기 결과";
         Caption(g, title, 57, 91, 800, 38, 20, Fog);
         if (view == View.Connect)
             DrawConnect(g);
@@ -442,8 +443,8 @@ sealed class ArenaWindow : Form
 
     void DrawLobby(Graphics g)
     {
-        Caption(g, "참가자 전원이 준비하면 경기가 시작됩니다.", 59, 139, 843, 45, 23, Cream);
-        for (int i = 0; i < Math.Max(required, room.Length); i++)
+        Caption(g, $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.", 59, 139, 843, 45, 23, Cream);
+        for (int i = 0; i < capacity; i++)
         {
             float y = 197 + i * 66;
             Fill(g, new RectangleF(61, y, 835, 56), Pine);

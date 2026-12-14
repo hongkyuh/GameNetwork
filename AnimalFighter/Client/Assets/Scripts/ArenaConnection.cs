@@ -41,7 +41,7 @@ namespace AnimalFighter.Client
     public class Packet
     {
         public string Type, Name, Token, MatchId, MapId, Outcome, Message;
-        public int Id, Seq, Dx, Dy, Tick, Remaining, Required;
+        public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity;
         public bool Ready, Fire, Sudden;
         public float SafeRadius;
         public Player[] Players;
