@@ -30,6 +30,14 @@ namespace AnimalFighter.Client
     }
 
     [Serializable]
+    public class HitEvent
+    {
+        public int Id, Damage;
+        public float X, Y;
+        public bool Knockout;
+    }
+
+    [Serializable]
     public class Score
     {
         public int Id, Rank, Kills, Hp, Points;
@@ -46,6 +54,7 @@ namespace AnimalFighter.Client
         public float SafeRadius;
         public Player[] Players;
         public Bullet[] Bullets;
+        public HitEvent[] Hits;
         public Score[] Results;
 #if UNITY_5_3_OR_NEWER
         public static Packet Read(string json) => JsonUtility.FromJson<Packet>(json);

@@ -22,6 +22,7 @@ sealed class ArenaWindow : Form
     static readonly Color Gold = Color.FromArgb(255, 190, 83);
     static readonly Color Leaf = Color.FromArgb(174, 223, 126);
     static readonly Color Ink = Color.FromArgb(17, 38, 34);
+    static readonly Color Ember = Color.FromArgb(243, 110, 74);
     static readonly Color[] Coats =
     {
         Color.Coral,
@@ -42,6 +43,8 @@ sealed class ArenaWindow : Form
     readonly Dictionary<(int, bool), Font> fonts = new();
     readonly Bitmap terrain = CreateTerrain();
     readonly Bitmap[] foxes = Coats.Select(CreateFox).ToArray();
+    readonly Bitmap hitFox = CreateFox(Color.FromArgb(255, 246, 196));
+    readonly CombatFeedback feedback = new CombatFeedback();
     readonly StringFormat center = new()
     {
         Alignment = StringAlignment.Center,
@@ -66,6 +69,9 @@ sealed class ArenaWindow : Form
     bool connecting, readyPending, sudden;
     float safeRadius = -1;
     long nextSend, previousFrame;
+    int lastHitTick = -1;
+    double showResultAt;
+    double Now => elapsed.Elapsed.TotalSeconds;
     float ScaleFactor => Math.Min(ClientSize.Width / (float)WidthUnits, ClientSize.Height / (float)HeightUnits);
 
     float OffsetX => (ClientSize.Width - ScaleFactor * WidthUnits) / 2;
@@ -225,6 +231,8 @@ sealed class ArenaWindow : Form
         notice = reason;
         Text = "Animal Fighter";
         held.Clear();
+        feedback.Reset();
+        showResultAt = 0;
         LayoutScreen();
     }
 
@@ -246,6 +254,19 @@ sealed class ArenaWindow : Form
         string snapshot = connection.TakeSnapshot();
         if (view != View.Game)
             return;
+        double seconds = Now;
+        feedback.Prune(seconds);
+        if (showResultAt > 0)
+        {
+            if (seconds >= showResultAt)
+            {
+                showResultAt = 0;
+                view = View.Result;
+                LayoutScreen();
+            }
+            else Invalidate();
+            return;
+        }
         if (snapshot != null)
         {
             var state = Packet.Read(snapshot);
@@ -254,6 +275,7 @@ sealed class ArenaWindow : Form
                 tick = state.Tick;
                 remaining = state.Remaining;
                 sudden = state.Sudden;
+                feedback.SetSudden(sudden, seconds);
                 safeRadius = state.SafeRadius;
                 fighters = state.Players ?? Array.Empty<Player>();
                 bullets = state.Bullets ?? Array.Empty<Bullet>();
@@ -307,6 +329,9 @@ sealed class ArenaWindow : Form
                 sequence = 0;
                 safeRadius = -1;
                 sudden = false;
+                lastHitTick = -1;
+                showResultAt = 0;
+                feedback.Reset();
                 fighters = p.Players ?? Array.Empty<Player>();
                 bullets = Array.Empty<Bullet>();
                 held.Clear();
@@ -314,13 +339,39 @@ sealed class ArenaWindow : Form
                 previousFrame = elapsed.ElapsedMilliseconds;
                 nextSend = 0;
                 break;
+            case "hit":
+                if (view == View.Game && showResultAt == 0 && p.MatchId == matchId && p.Tick > lastHitTick && p.Hits != null)
+                {
+                    lastHitTick = p.Tick;
+                    double received = Now;
+                    foreach (var hit in p.Hits)
+                        feedback.Hit(hit, received);
+                    Invalidate();
+                }
+                return;
             case "end":
-                if (p.MatchId != matchId)
+                if (view != View.Game || showResultAt > 0 || p.MatchId != matchId)
                     return;
                 scores = p.Results ?? Array.Empty<Score>();
                 outcome = p.Outcome;
-                view = View.Result;
                 held.Clear();
+                double ended = Now;
+                foreach (var hit in feedback.Impacts)
+                    if (hit.Knockout && hit.Age(ended) < .30f)
+                        showResultAt = Math.Max(showResultAt, ended + .30 - hit.Age(ended));
+                if (showResultAt == 0)
+                    view = View.Result;
+                else
+                {
+                    bullets = Array.Empty<Bullet>();
+                    foreach (var fighter in fighters)
+                    {
+                        var score = Array.Find(scores, s => s.Id == fighter.Id);
+                        if (score == null) continue;
+                        fighter.Hp = score.Hp;
+                        fighter.Alive = score.Hp > 0;
+                    }
+                }
                 break;
             case "error":
                 if (id == 0)
@@ -467,8 +518,17 @@ sealed class ArenaWindow : Form
     static PointF Point(float x, float y) => new PointF(Field.X + (x + 10) * Field.Width / 20, Field.Y + (6 - y) * Field.Height / 12);
     void DrawGame(Graphics g)
     {
+        double now = Now;
+        bool finalSeconds = sudden && remaining <= 10;
+        float pulse = sudden ? feedback.Pulse(now, remaining) : 0;
+        Color clockColor = finalSeconds ? Ember : sudden ? Gold : Cream;
         Caption(g, sudden ? "서든데스" : "애니멀 파이터", 58, 12, 495, 59, 30, sudden ? Gold : Cream, true);
-        Caption(g, $"{remaining / 60:00}:{remaining % 60:00}", 733, 12, 166, 58, 38, Cream, true, true);
+        Caption(g, $"{remaining / 60:00}:{remaining % 60:00}", 733, 9, 166, 58, finalSeconds ? 43 : 38, clockColor, true, true);
+        if (finalSeconds)
+        {
+            for (int i = 0; i < 10; i++)
+                Fill(g, new RectangleF(751 + 13 * i, 65, 10, 3), i < remaining ? Ember : Pine);
+        }
         Fill(g, new RectangleF(Field.X - 3, Field.Y - 3, Field.Width + 6, Field.Height + 6), Ink);
         Sprite(g, terrain, Field);
         if (safeRadius >= 0)
@@ -492,7 +552,8 @@ sealed class ArenaWindow : Form
             PointF pos = positions.TryGetValue(p.Id, out var smooth) ? smooth : new PointF(p.X, p.Y);
             var o = Point(pos.X, pos.Y);
             Fill(g, new RectangleF(o.X - 16, o.Y + 13, 32, 5), Pine);
-            Sprite(g, foxes[Tone(p.Id)], new RectangleF(o.X - 21, o.Y - 23, 42, 40));
+            bool struck = feedback.Impacts.Any(h => h.Id == p.Id && h.Age(now) < .11f);
+            Sprite(g, struck ? hitFox : foxes[Tone(p.Id)], new RectangleF(o.X - 21, o.Y - 23, 42, 40));
             var dir = new System.Numerics.Vector2(p.Dx, p.Dy);
             if (dir.LengthSquared() > 0)
                 dir = System.Numerics.Vector2.Normalize(dir);
@@ -509,9 +570,75 @@ sealed class ArenaWindow : Form
             Fill(g, new RectangleF(o.X - 3, o.Y - 3, 6, 6), Gold);
         }
 
+        if (sudden)
+        {
+            using var rim = new Pen(Color.FromArgb((int)(125 + pulse * 90), finalSeconds ? Ember : Gold), finalSeconds ? 4 : 3);
+            g.DrawRectangle(rim, Field.X - 1, Field.Y - 1, Field.Width + 2, Field.Height + 2);
+            DrawSuddenIntro(g, feedback.Intro(now));
+        }
+        float ownHit = 0;
+        foreach (var hit in feedback.Impacts)
+        {
+            float age = hit.Age(now);
+            if (hit.Id == id) ownHit = Math.Max(ownHit, 1 - age / .24f);
+            DrawImpact(g, Point(hit.X, hit.Y), age, hit.Damage, hit.Knockout, hit.Id == id);
+        }
+        if (ownHit > 0) DrawHitCorners(g, ownHit);
+
         int hp = Array.Find(fighters, p => p.Id == id)?.Hp ?? 0;
-        Caption(g, hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중", 60, 589, 490, 48, 20, hp > 0 ? Cream : Gold, true);
+        Caption(g, hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중", 60, 589, 490, 48, 20, ownHit > 0 ? Ember : hp > 0 ? Cream : Gold, true);
         Caption(g, $"생존   {fighters.Count(p => p.Alive)} / {fighters.Length}", 713, 589, 183, 48, 19, Fog, false, true);
+    }
+
+    void DrawSuddenIntro(Graphics g, float opacity)
+    {
+        if (opacity <= 0) return;
+        int a = Math.Clamp((int)(opacity * 255), 0, 255);
+        Point[] stripe = { new(324, 94), new(651, 94), new(636, 143), new(309, 143) };
+        using var shadow = new SolidBrush(Color.FromArgb(a * 9 / 10, Ink));
+        g.FillPolygon(shadow, stripe);
+        using var line = new Pen(Color.FromArgb(a, Gold), 3);
+        g.DrawLine(line, stripe[0], stripe[1]);
+        g.DrawLine(line, stripe[2], stripe[3]);
+        Caption(g, "서든데스", 327, 94, 140, 49, 25, Color.FromArgb(a, Gold), true, true);
+        Caption(g, "연사·탄속 증가", 468, 94, 157, 49, 17, Color.FromArgb(a, Cream), true, true);
+    }
+
+    void DrawImpact(Graphics g, PointF at, float age, int damage, bool knockout, bool own)
+    {
+        const float numberTime = .55f;
+        if (age < 0 || age >= numberTime) return;
+        if (age < .24f)
+        {
+            float radius = 17 + age * (knockout ? 139 : 94);
+            float size = age < .10f ? 6 : 4;
+            Color sparks = Color.FromArgb((int)(255 * (1 - age / .24f)), Gold);
+            for (int i = 0; i < 8; i++)
+            {
+                float angle = i * (MathF.PI / 4) + .2f;
+                float x = MathF.Round(at.X + MathF.Cos(angle) * radius);
+                float y = MathF.Round(at.Y + MathF.Sin(angle) * radius);
+                Fill(g, new RectangleF(x, y, size, size), sparks);
+            }
+        }
+        int a = (int)(255 * Math.Clamp((numberTime - age) / .20f, 0, 1));
+        float left = Math.Clamp(at.X - 39, Field.Left, Field.Right - 78);
+        float top = Math.Clamp(at.Y - 61 - 42 * age, Field.Top, Field.Bottom - 32);
+        string amount = "-" + damage;
+        Caption(g, amount, left + 2, top + 2, 78, 32, 22, Color.FromArgb(a, Ink), true, true);
+        Caption(g, amount, left, top, 78, 32, 22, Color.FromArgb(a, own ? Color.LightSalmon : Cream), true, true);
+    }
+
+    static void DrawHitCorners(Graphics g, float strength)
+    {
+        float arm = 12 + strength * 23;
+        Color color = Color.FromArgb((int)(strength * 240), Ember);
+        foreach (float x in new[] { Field.Left, Field.Right })
+        foreach (float y in new[] { Field.Top, Field.Bottom })
+        {
+            Fill(g, new RectangleF(x == Field.Left ? x : x - arm, y == Field.Top ? y : y - 5, arm, 5), color);
+            Fill(g, new RectangleF(x == Field.Left ? x : x - 5, y == Field.Top ? y : y - arm, 5, arm), color);
+        }
     }
 
     void DrawResult(Graphics g)
@@ -543,6 +670,7 @@ sealed class ArenaWindow : Form
             clock.Dispose();
             connection?.Dispose();
             terrain.Dispose();
+            hitFox.Dispose();
             foreach (var fox in foxes)
                 fox.Dispose();
             foreach (var face in fonts.Values)

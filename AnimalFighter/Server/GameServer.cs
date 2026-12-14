@@ -232,6 +232,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
                 {
                     if (room.Game is not { } game) continue;
                     game.Step();
+                    if (game.HitsThisTick.Count > 0)
+                        Broadcast(room, new { Type = "hit", game.MatchId, game.Tick, Hits = game.HitsThisTick });
                     if (game.Finished)
                     {
                         Finish(room, game);

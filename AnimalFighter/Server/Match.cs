@@ -46,6 +46,7 @@ public sealed class Match
     public string Outcome { get; private set; } = "";
     public bool Finished => Outcome.Length != 0;
     public List<ResultView> Results { get; } = new();
+    public List<HitEvent> HitsThisTick { get; } = new();
 
     public List<PlayerView> Players => fighters.Values.Select(p => new PlayerView
     {
@@ -88,6 +89,7 @@ public sealed class Match
 
     public void Step()
     {
+        HitsThisTick.Clear();
         if (Finished) return;
         Tick++;
         foreach (var p in fighters.Values)
@@ -168,7 +170,13 @@ public sealed class Match
             bool killedByShot = damage >= p.Hp;
             if (radius >= 0 && Tick % TicksPerSecond == 0 && p.Position.LengthSquared() > radius * radius)
                 damage += 5;
-            p.Hp = Math.Max(0, p.Hp - damage);
+            if (damage == 0) continue;
+            int lostHp = Math.Min(p.Hp, damage);
+            p.Hp -= lostHp;
+            HitsThisTick.Add(new HitEvent
+            {
+                Id = p.Id, Damage = lostHp, X = p.Position.X, Y = p.Position.Y, Knockout = p.Hp == 0
+            });
             if (p.Hp == 0)
             {
                 p.OutTick = Tick;

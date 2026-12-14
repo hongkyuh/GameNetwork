@@ -14,6 +14,13 @@ public sealed class BulletView
     public float X, Y;
 }
 
+public sealed class HitEvent
+{
+    public int Id, Damage;
+    public float X, Y;
+    public bool Knockout;
+}
+
 public sealed class ResultView
 {
     public int Id, Rank, Kills, Hp, Points;

@@ -21,12 +21,17 @@ namespace AnimalFighter.Client
         int me, required = 2, capacity = 4, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
         bool connecting, sudden, readyPending;
         float nextInput, safeRadius = -1;
+        float resultAt = -1, lastKnockout = -1;
+        int lastHitTick = -1;
+        readonly CombatFeedback feedback = new CombatFeedback();
+        static readonly Color Ember = new Color32(255, 112, 68, 255);
+        static readonly Color Signal = new Color32(119, 43, 34, 255);
         Player[] room = Array.Empty<Player>(), players = Array.Empty<Player>();
         Bullet[] bullets = Array.Empty<Bullet>();
         Score[] scores = Array.Empty<Score>();
         readonly Dictionary<int, Vector2> positions = new Dictionary<int, Vector2>();
         readonly Rect field = new Rect(64, 86, 832, 499);
-        Texture2D grass;
+        Texture2D grass, hitFox;
         readonly Texture2D[] foxes = new Texture2D[4];
         GUIStyle label, edit;
         Font font;
@@ -58,6 +63,7 @@ namespace AnimalFighter.Client
             if (!int.TryParse(Arg("-udp", "7778"), out udpPort))
                 udpPort = 7778;
             grass = Meadow();
+            hitFox = Fox(Cream);
             for (int i = 0; i < foxes.Length; i++)
                 foxes[i] = Fox(Coats[i]);
             font = Font.CreateDynamicFontFromOSFont(new[] { "Malgun Gothic", "Segoe UI", "Arial" }, 24);
@@ -81,6 +87,8 @@ namespace AnimalFighter.Client
             me = 0;
             connecting = false;
             readyPending = false;
+            feedback.Reset();
+            resultAt = lastKnockout = -1;
             page = Page.Connect;
             note = reason;
         }
@@ -101,6 +109,17 @@ namespace AnimalFighter.Client
             }
 
             string snapshot = net.TakeSnapshot();
+            float now = Time.unscaledTime;
+            feedback.Prune(now);
+            if (resultAt >= 0)
+            {
+                if (now >= resultAt)
+                {
+                    page = Page.Result;
+                    resultAt = -1;
+                }
+                return;
+            }
             if (snapshot != null && page == Page.Play)
             {
                 var state = Packet.Read(snapshot);
@@ -111,6 +130,7 @@ namespace AnimalFighter.Client
                     bullets = state.Bullets ?? Array.Empty<Bullet>();
                     remaining = state.Remaining;
                     sudden = state.Sudden;
+                    feedback.SetSudden(sudden, now);
                     safeRadius = state.SafeRadius;
                 }
             }
@@ -166,15 +186,42 @@ namespace AnimalFighter.Client
                     nextInput = 0;
                     safeRadius = -1;
                     sudden = false;
+                    feedback.Reset();
+                    resultAt = lastKnockout = -1;
+                    lastHitTick = -1;
                     bullets = Array.Empty<Bullet>();
                     positions.Clear();
                     break;
+                case "hit":
+                    if (packet.MatchId != matchId || page != Page.Play || resultAt >= 0 ||
+                        packet.Tick <= lastHitTick || packet.Hits == null)
+                        return;
+                    lastHitTick = packet.Tick;
+                    foreach (var hit in packet.Hits)
+                    {
+                        feedback.Hit(hit, Time.unscaledTime);
+                        if (hit.Knockout)
+                            lastKnockout = Time.unscaledTime;
+                    }
+                    break;
                 case "end":
-                    if (packet.MatchId != matchId)
+                    if (packet.MatchId != matchId || page != Page.Play)
                         return;
                     scores = packet.Results ?? Array.Empty<Score>();
                     outcome = packet.Outcome;
-                    page = Page.Result;
+                    if (lastKnockout >= 0 && Time.unscaledTime < lastKnockout + .30f)
+                    {
+                        foreach (var score in scores)
+                        {
+                            var player = Array.Find(players, p => p.Id == score.Id);
+                            if (player == null) continue;
+                            player.Hp = score.Hp;
+                            player.Alive = score.Hp > 0 && !score.Left;
+                        }
+                        resultAt = lastKnockout + .30f;
+                    }
+                    else
+                        page = Page.Result;
                     break;
                 case "error":
                     if (me == 0)
@@ -312,9 +359,13 @@ namespace AnimalFighter.Client
         Vector2 Point(float x, float y) => new Vector2(field.center.x + x * field.width / 20f, field.center.y - y * field.height / 12f);
         void DrawMatch()
         {
-            Text(new Rect(63, 16, 500, 52), sudden ? "서든데스" : "애니멀 파이터", 28, sudden ? Honey : Cream, true);
-            Text(new Rect(633, 11, 265, 62), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), 39, Cream, true, TextAnchor.MiddleRight);
-            Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), Ink);
+            float now = Time.unscaledTime;
+            float pulse = feedback.Pulse(now, remaining);
+            Color warning = Color.Lerp(Ember, Honey, pulse);
+            Text(new Rect(63, 16, 500, 52), sudden ? "서든데스" : "애니멀 파이터", 28, sudden ? warning : Cream, true);
+            int clockSize = sudden && remaining <= 10 ? 42 + Mathf.RoundToInt(3 * pulse) : 39;
+            Text(new Rect(633, 9, 265, 65), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), clockSize, sudden ? warning : Cream, true, TextAnchor.MiddleRight);
+            Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), sudden ? Color.Lerp(Signal, Ember, .35f + .5f * pulse) : Ink);
             GUI.DrawTexture(field, grass);
             if (safeRadius >= 0)
                 Zone();
@@ -325,7 +376,11 @@ namespace AnimalFighter.Client
                 Vector2 v = positions.TryGetValue(p.Id, out var interpolated) ? interpolated : new Vector2(p.X, p.Y);
                 Vector2 center = Point(v.x, v.y);
                 Box(new Rect(center.x - 15, center.y + 13, 30, 5), Pine);
-                GUI.DrawTexture(new Rect(center.x - 21, center.y - 24, 42, 40), foxes[ColorIndex(p.Id)]);
+                Texture2D sprite = foxes[ColorIndex(p.Id)];
+                foreach (var impact in feedback.Impacts)
+                    if (impact.Id == p.Id && impact.Age(now) < .10f)
+                        sprite = hitFox;
+                GUI.DrawTexture(new Rect(center.x - 21, center.y - 24, 42, 40), sprite);
                 Vector2 dir = new Vector2(p.Dx, -p.Dy).normalized;
                 Box(new Rect(center.x + dir.x * 21 - 2, center.y + dir.y * 21 - 2, 5, 5), p.Id == me ? Honey : Cream);
                 Box(new Rect(center.x - 19, center.y - 32, 38, 5), Ink);
@@ -340,6 +395,18 @@ namespace AnimalFighter.Client
                 Box(new Rect(v.x - 3, v.y - 3, 6, 6), Honey);
             }
 
+            DrawImpacts(now);
+            float intro = feedback.Intro(now);
+            if (sudden && intro > 0)
+            {
+                Rect banner = new Rect(field.center.x - 134, field.y + 12, 268, 62);
+                Box(banner, Opacity(Ink, intro * .94f));
+                Box(new Rect(banner.x, banner.y, 5, banner.height), Opacity(Ember, intro));
+                Box(new Rect(banner.xMax - 5, banner.y, 5, banner.height), Opacity(Ember, intro));
+                Text(new Rect(banner.x, banner.y + 1, banner.width, 33), "서든데스", 24, Opacity(Honey, intro), true, TextAnchor.MiddleCenter);
+                Text(new Rect(banner.x, banner.y + 31, banner.width, 26), "연사 속도 · 탄속 증가", 16, Opacity(Cream, intro), false, TextAnchor.MiddleCenter);
+            }
+
             int alive = 0, hp = 0;
             foreach (var p in players)
             {
@@ -352,6 +419,52 @@ namespace AnimalFighter.Client
             string status = hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중";
             Text(new Rect(65, 592, 370, 36), status, 20, hp > 0 ? Cream : Honey, true);
             Text(new Rect(481, 592, 414, 36), "생존   " + alive + " / " + players.Length, 19, Fog, false, TextAnchor.MiddleRight);
+        }
+
+        static Color Opacity(Color color, float alpha)
+        {
+            color.a = Mathf.Clamp01(alpha);
+            return color;
+        }
+
+        void DrawImpacts(float now)
+        {
+            float local = 0;
+            foreach (var impact in feedback.Impacts)
+            {
+                float age = impact.Age(now);
+                Vector2 center = Point(impact.X, impact.Y);
+                Color tint = impact.Knockout ? Ember : Honey;
+                if (impact.Id == me)
+                    local = Mathf.Max(local, 1 - age / .24f);
+                if (age < .29f)
+                {
+                    float travel = age / .29f;
+                    float radius = Mathf.Lerp(8, impact.Knockout ? 45 : 32, travel);
+                    for (int i = 0; i < 8; i++)
+                    {
+                        float angle = i * Mathf.PI / 4;
+                        Vector2 spark = center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius;
+                        if (!field.Contains(spark)) continue;
+                        float size = i % 2 == 0 ? 5 : 3;
+                        Box(new Rect(spark.x - size / 2, spark.y - size / 2, size, size), Opacity(i % 2 == 0 ? tint : Cream, 1 - travel));
+                    }
+                }
+                float alpha = Mathf.Clamp01((.6f - age) / .2f);
+                float x = Mathf.Clamp(center.x - 45, field.x, field.xMax - 90);
+                float y = Mathf.Clamp(center.y - 41 - 38 * age, field.y, field.yMax - 30);
+                string number = "-" + impact.Damage;
+                Text(new Rect(x + 1, y + 2, 90, 30), number, 21, Opacity(Ink, alpha), true, TextAnchor.MiddleCenter);
+                Text(new Rect(x, y, 90, 30), number, 21, Opacity(tint, alpha), true, TextAnchor.MiddleCenter);
+            }
+            if (local <= 0) return;
+            Color edge = Opacity(Ember, local);
+            for (int i = 0; i < 4; i++)
+            {
+                bool right = i % 2 == 1, bottom = i >= 2;
+                Box(new Rect(right ? field.xMax - 52 : field.x, bottom ? field.yMax - 4 : field.y, 52, 4), edge);
+                Box(new Rect(right ? field.xMax - 4 : field.x, bottom ? field.yMax - 24 : field.y, 4, 24), edge);
+            }
         }
 
         void Zone()
