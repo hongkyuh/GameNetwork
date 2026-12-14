@@ -12,7 +12,23 @@ namespace AnimalFighter.Client
             Tint(0xDD9CB4),
             Tint(0xC4ABEC)
         };
-        static Color Tint(int n) => new Color32((byte)(n >> 16), (byte)(n >> 8), (byte)n, 255);
+        public static Color Tint(int n) => new Color32((byte)(n >> 16), (byte)(n >> 8), (byte)n, 255);
+
+        public static Texture2D Tile(string[] rows)
+        {
+            var texture = new Texture2D(rows[0].Length, rows.Length, TextureFormat.RGBA32, false);
+            for (int y = 0; y < rows.Length; y++)
+                for (int x = 0; x < rows[y].Length; x++)
+                {
+                    char pixel = rows[y][x];
+                    Color color = pixel == '.' ? Color.clear : Tint(ArenaTiles.Color(pixel));
+                    texture.SetPixel(x, texture.height - 1 - y, color);
+                }
+            texture.filterMode = FilterMode.Point;
+            texture.Apply(false, true);
+            return texture;
+        }
+
         public static Texture2D Fox(Color coat)
         {
             var lines = FoxPattern.Rows;

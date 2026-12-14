@@ -160,7 +160,11 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
             member.Endpoint = null;
             member.LastSequence = -1;
         }
-        Broadcast(waiting, new { Type = "start", RoomId = waiting.Id, match.MatchId, match.MapId, match.Tick, match.Remaining, match.Players, match.SafeRadius });
+        Broadcast(waiting, new
+        {
+            Type = "start", RoomId = waiting.Id, match.MatchId, match.MapId, match.Tick,
+            match.Remaining, match.Players, match.SafeRadius, match.Obstacles
+        });
         Console.WriteLine($"[시작] 방 {waiting.Id}, {match.MatchId}, {waiting.Members.Count}명");
     }
 

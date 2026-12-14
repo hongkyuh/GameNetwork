@@ -43,6 +43,7 @@ sealed class ArenaWindow : Form
     readonly Dictionary<int, PointF> positions = new();
     readonly Dictionary<(int, bool), Font> fonts = new();
     readonly Bitmap terrain = CreateTerrain();
+    readonly Bitmap crate = CreateTile(ArenaTiles.Crate);
     readonly Bitmap[] foxes = Coats.Select(CreateFox).ToArray();
     readonly Bitmap hitFox = CreateFox(Color.FromArgb(255, 246, 196));
     readonly CombatFeedback feedback = new CombatFeedback();
@@ -66,6 +67,7 @@ sealed class ArenaWindow : Form
     ArenaConnection connection;
     Player[] room = Array.Empty<Player>(), fighters = Array.Empty<Player>();
     Bullet[] bullets = Array.Empty<Bullet>();
+    Obstacle[] obstacles = Array.Empty<Obstacle>();
     Score[] scores = Array.Empty<Score>();
     string matchId, token, outcome, notice = "";
     int id, required = 2, capacity = 4, sequence, tick = -1, remaining;
@@ -338,6 +340,7 @@ sealed class ArenaWindow : Form
                 showResultAt = 0;
                 feedback.Reset();
                 fighters = p.Players ?? Array.Empty<Player>();
+                obstacles = p.Obstacles ?? Array.Empty<Obstacle>();
                 bullets = Array.Empty<Bullet>();
                 held.Clear();
                 positions.Clear();
@@ -423,6 +426,21 @@ sealed class ArenaWindow : Form
                 image.SetPixel(x, y, c);
             }
 
+        return image;
+    }
+
+    static Color TileColor(int rgb) => Color.FromArgb(255, Color.FromArgb(rgb));
+
+    static Bitmap CreateTile(string[] pixels)
+    {
+        var image = new Bitmap(pixels[0].Length, pixels.Length);
+        for (int y = 0; y < image.Height; y++)
+        for (int x = 0; x < image.Width; x++)
+        {
+            char code = pixels[y][x];
+            if (code != '.')
+                image.SetPixel(x, y, TileColor(ArenaTiles.Color(code)));
+        }
         return image;
     }
 
@@ -548,6 +566,14 @@ sealed class ArenaWindow : Form
         }
         Fill(g, new RectangleF(Field.X - 3, Field.Y - 3, Field.Width + 6, Field.Height + 6), Ink);
         Sprite(g, terrain, Field);
+        foreach (var obstacle in obstacles)
+        {
+            var middle = Point(obstacle.X, obstacle.Y);
+            float size = obstacle.Size * Field.Width / 20;
+            var bounds = new RectangleF(middle.X - size / 2, middle.Y - size / 2, size, size);
+            Fill(g, new RectangleF(bounds.X + 3, bounds.Y + 5, size, size), Color.FromArgb(100, Ink));
+            Sprite(g, crate, bounds);
+        }
         if (safeRadius >= 0)
         {
             var center = Point(0, 0);
@@ -583,8 +609,10 @@ sealed class ArenaWindow : Form
         foreach (var b in bullets)
         {
             var o = Point(b.X, b.Y);
-            Fill(g, new RectangleF(o.X - 5, o.Y - 5, 10, 10), Ink);
-            Fill(g, new RectangleF(o.X - 3, o.Y - 3, 6, 6), Gold);
+            float radius = b.Radius > 0 ? b.Radius * Field.Width / 20 : 7.5f;
+            Fill(g, new RectangleF(o.X - radius, o.Y - radius, radius * 2, radius * 2), Ink);
+            float core = radius * .6f;
+            Fill(g, new RectangleF(o.X - core, o.Y - core, core * 2, core * 2), Gold);
         }
 
         if (sudden)
@@ -687,6 +715,7 @@ sealed class ArenaWindow : Form
             clock.Dispose();
             connection?.Dispose();
             terrain.Dispose();
+            crate.Dispose();
             hitFox.Dispose();
             hitSound?.Dispose();
             hitAudio?.Dispose();

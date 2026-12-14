@@ -3,6 +3,22 @@ using AnimalFighter;
 var players = new[] { (1, "토끼"), (2, "여우") };
 const int minute = 60 * Match.TicksPerSecond;
 
+var cover = new Match("cover", players);
+cover.Input(1, 1, 0, 1, false);
+Advance(cover, 11);
+cover.Input(1, 2, 1, 0, true);
+cover.Step();
+Check(Math.Abs(cover.Bullets.Single().Radius - .18f) < .0001f, "기본탄 지름은 0.36칸");
+cover.Input(1, 3, 1, 0, false);
+Advance(cover, 13);
+var blocked = cover.Players.Single(p => p.Id == 1);
+Check(cover.Bullets.Count == 0 && Math.Abs(blocked.X + 4.65f) < .001f,
+    "상자에 닿은 총알은 사라지고 이동은 상자 앞에서 멈춤");
+cover.Input(1, 4, 1, 1, false);
+Advance(cover, 5);
+var sliding = cover.Players.Single(p => p.Id == 1);
+Check(sliding.X == blocked.X && sliding.Y > blocked.Y, "대각선 이동으로 상자 옆을 따라갈 수 있음");
+
 var duel = new Match("duel", players);
 duel.Input(1, 1, 1, 0, true);
 duel.Input(2, 1, -1, 0, true);

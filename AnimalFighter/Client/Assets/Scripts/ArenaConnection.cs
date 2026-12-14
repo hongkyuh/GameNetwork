@@ -26,7 +26,13 @@ namespace AnimalFighter.Client
     public class Bullet
     {
         public int Id;
-        public float X, Y;
+        public float X, Y, Radius;
+    }
+
+    [Serializable]
+    public class Obstacle
+    {
+        public float X, Y, Size;
     }
 
     [Serializable]
@@ -54,6 +60,7 @@ namespace AnimalFighter.Client
         public float SafeRadius;
         public Player[] Players;
         public Bullet[] Bullets;
+        public Obstacle[] Obstacles;
         public HitEvent[] Hits;
         public Score[] Results;
 #if UNITY_5_3_OR_NEWER

@@ -10,7 +10,8 @@ public sealed class Match
     public const int TicksPerSecond = 30;
     private const int SuddenTick = 60 * TicksPerSecond;
     private const int EndTick = 120 * TicksPerSecond;
-    private const float HalfWidth = 10f, HalfHeight = 6f, HitRadius = 0.45f;
+    private const float HalfWidth = 10f, HalfHeight = 6f, PlayerRadius = 0.45f;
+    private const float BulletRadius = 0.18f;
     private const int ShotDamage = 20;
     private static readonly Vector2[] Starts =
     {
@@ -30,12 +31,18 @@ public sealed class Match
     private sealed class Shot
     {
         public int Id, Owner, Age;
+        public float Radius;
         public Vector2 Position, Direction;
     }
 
     private readonly Dictionary<int, Fighter> fighters = new();
     private readonly List<Shot> shots = new();
     private int nextShotId;
+    public IReadOnlyList<Obstacle> Obstacles { get; } = new Obstacle[]
+    {
+        new(-3.5f, -1.5f, 1.4f), new(3.5f, -1.5f, 1.4f),
+        new(-3.5f, 1.5f, 1.4f), new(3.5f, 1.5f, 1.4f)
+    };
     public string MatchId { get; }
     public string MapId { get; }
     public int Tick { get; private set; }
@@ -56,7 +63,7 @@ public sealed class Match
 
     public List<BulletView> Bullets => shots.Select(s => new BulletView
     {
-        Id = s.Id, X = s.Position.X, Y = s.Position.Y
+        Id = s.Id, X = s.Position.X, Y = s.Position.Y, Radius = s.Radius
     }).ToList();
 
     public Match(string matchId, IReadOnlyList<(int Id, string Name)> roster, string mapId = "plain")
@@ -104,15 +111,15 @@ public sealed class Match
             }
             if (p.Move != Vector2.Zero)
             {
-                var pos = p.Position + Vector2.Normalize(p.Move) * (4f / TicksPerSecond);
-                p.Position = Vector2.Clamp(pos, new(-HalfWidth, -HalfHeight), new(HalfWidth, HalfHeight));
+                p.Position = Move(p.Position, Vector2.Normalize(p.Move) * (4f / TicksPerSecond));
             }
             if ((p.FireHeld || p.FirePressed) && Tick - p.LastShot >= (Sudden ? 6 : 12))
             {
                 p.LastShot = Tick;
                 shots.Add(new Shot
                 {
-                    Id = ++nextShotId, Owner = p.Id, Position = p.Position, Direction = Vector2.Normalize(p.Facing)
+                    Id = ++nextShotId, Owner = p.Id, Position = p.Position,
+                    Direction = Vector2.Normalize(p.Facing), Radius = BulletRadius
                 });
             }
             p.FirePressed = false;
@@ -123,6 +130,58 @@ public sealed class Match
         if (Tick == EndTick || fighters.Values.Count(p => p.Alive) <= 1) Finish();
     }
 
+    private Vector2 Move(Vector2 position, Vector2 delta)
+    {
+        // 축별로 처리해 대각선으로 부딪혔을 때도 상자 옆을 따라 움직일 수 있다.
+        float x = Math.Clamp(position.X + delta.X, -HalfWidth, HalfWidth);
+        float y = Math.Clamp(position.Y + delta.Y, -HalfHeight, HalfHeight);
+        foreach (var box in Obstacles)
+        {
+            float extent = box.Size / 2 + PlayerRadius;
+            if (position.Y > box.Y - extent && position.Y < box.Y + extent)
+                x = StopAtEdge(position.X, x, box.X, extent);
+        }
+        foreach (var box in Obstacles)
+        {
+            float extent = box.Size / 2 + PlayerRadius;
+            if (x > box.X - extent && x < box.X + extent)
+                y = StopAtEdge(position.Y, y, box.Y, extent);
+        }
+        return new Vector2(x, y);
+    }
+
+    private static float StopAtEdge(float start, float end, float center, float extent)
+    {
+        if (start <= center - extent) return Math.Min(end, center - extent);
+        if (start >= center + extent) return Math.Max(end, center + extent);
+        return end;
+    }
+
+    private float DistanceToCover(Shot shot, float travel)
+    {
+        float nearest = float.PositiveInfinity;
+        foreach (var box in Obstacles)
+        {
+            // 진행 선분이 상자의 X, Y 범위에 동시에 들어가는 첫 거리를 구한다.
+            float enter = 0, exit = travel;
+            float extent = box.Size / 2 + shot.Radius;
+            if (ClipAxis(shot.Position.X - box.X, shot.Direction.X, extent, ref enter, ref exit)
+                && ClipAxis(shot.Position.Y - box.Y, shot.Direction.Y, extent, ref enter, ref exit))
+                nearest = Math.Min(nearest, enter);
+        }
+        return nearest;
+    }
+
+    private static bool ClipAxis(float offset, float direction, float extent, ref float enter, ref float exit)
+    {
+        if (direction == 0) return Math.Abs(offset) <= extent;
+        float a = (-extent - offset) / direction;
+        float b = (extent - offset) / direction;
+        enter = Math.Max(enter, Math.Min(a, b));
+        exit = Math.Min(exit, Math.Max(a, b));
+        return enter <= exit;
+    }
+
     private void StepShots()
     {
         float travel = (Sudden ? 18f : 12f) / TicksPerSecond;
@@ -130,14 +189,15 @@ public sealed class Match
         {
             var s = shots[i];
             Fighter? hit = null;
-            float nearest = float.PositiveInfinity;
+            float nearest = DistanceToCover(s, travel);
+            float hitRadius = PlayerRadius + s.Radius;
             foreach (var p in fighters.Values)
             {
                 if (!p.Alive || p.Id == s.Owner) continue;
                 // 한 틱 동안 총알이 지나간 선분에서 가장 먼저 만난 캐릭터를 고른다.
                 var offset = p.Position - s.Position;
                 float along = Vector2.Dot(offset, s.Direction);
-                float discriminant = HitRadius * HitRadius - (offset.LengthSquared() - along * along);
+                float discriminant = hitRadius * hitRadius - (offset.LengthSquared() - along * along);
                 if (discriminant < 0) continue;
                 float halfChord = MathF.Sqrt(discriminant);
                 float distance = MathF.Max(0, along - halfChord);
@@ -148,9 +208,10 @@ public sealed class Match
                     hit = p;
                 }
             }
-            if (hit != null)
+            if (float.IsFinite(nearest))
             {
-                hit.Hits[s.Owner] = hit.Hits.GetValueOrDefault(s.Owner) + ShotDamage;
+                if (hit != null)
+                    hit.Hits[s.Owner] = hit.Hits.GetValueOrDefault(s.Owner) + ShotDamage;
                 shots.RemoveAt(i);
                 continue;
             }

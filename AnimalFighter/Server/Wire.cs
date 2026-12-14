@@ -11,8 +11,10 @@ public sealed class PlayerView
 public sealed class BulletView
 {
     public int Id;
-    public float X, Y;
+    public float X, Y, Radius;
 }
+
+public sealed record Obstacle(float X, float Y, float Size);
 
 public sealed class HitEvent
 {

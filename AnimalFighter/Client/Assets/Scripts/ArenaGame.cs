@@ -27,11 +27,12 @@ namespace AnimalFighter.Client
         static readonly Color Ember = new Color32(255, 112, 68, 255);
         static readonly Color Signal = new Color32(119, 43, 34, 255);
         Player[] room = Array.Empty<Player>(), players = Array.Empty<Player>();
+        Obstacle[] obstacles = Array.Empty<Obstacle>();
         Bullet[] bullets = Array.Empty<Bullet>();
         Score[] scores = Array.Empty<Score>();
         readonly Dictionary<int, Vector2> positions = new Dictionary<int, Vector2>();
         readonly Rect field = new Rect(64, 86, 832, 499);
-        Texture2D grass, hitFox;
+        Texture2D grass, hitFox, crate;
         AudioSource hitAudio;
         readonly Texture2D[] foxes = new Texture2D[4];
         GUIStyle label, edit;
@@ -70,6 +71,7 @@ namespace AnimalFighter.Client
             if (!int.TryParse(Arg("-udp", "7778"), out udpPort))
                 udpPort = 7778;
             grass = Meadow();
+            crate = Tile(ArenaTiles.Crate);
             hitFox = Fox(Cream);
             for (int i = 0; i < foxes.Length; i++)
                 foxes[i] = Fox(Coats[i]);
@@ -185,6 +187,7 @@ namespace AnimalFighter.Client
                     break;
                 case "start":
                     matchId = packet.MatchId;
+                    obstacles = packet.Obstacles ?? Array.Empty<Obstacle>();
                     players = packet.Players ?? Array.Empty<Player>();
                     page = Page.Play;
                     remaining = 120;
@@ -248,6 +251,7 @@ namespace AnimalFighter.Client
         void OnDestroy()
         {
             net?.Dispose();
+            Destroy(crate);
         }
 
         void OnGUI()
@@ -376,6 +380,14 @@ namespace AnimalFighter.Client
             Text(new Rect(633, 9, 265, 65), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), clockSize, sudden ? warning : Cream, true, TextAnchor.MiddleRight);
             Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), sudden ? Color.Lerp(Signal, Ember, .35f + .5f * pulse) : Ink);
             GUI.DrawTexture(field, grass);
+            foreach (var obstacle in obstacles)
+            {
+                Vector2 center = Point(obstacle.X, obstacle.Y);
+                float side = obstacle.Size * field.width / 20f;
+                var rect = new Rect(center.x - side / 2, center.y - side / 2, side, side);
+                Box(new Rect(rect.x + 2, rect.yMax - 2, side - 4, 6), Opacity(Ink, .45f));
+                GUI.DrawTexture(rect, crate);
+            }
             if (safeRadius >= 0)
                 Zone();
             foreach (var p in players)
@@ -400,8 +412,11 @@ namespace AnimalFighter.Client
             foreach (var b in bullets)
             {
                 Vector2 v = Point(b.X, b.Y);
-                Box(new Rect(v.x - 5, v.y - 5, 10, 10), Ink);
-                Box(new Rect(v.x - 3, v.y - 3, 6, 6), Honey);
+                float radius = b.Radius > 0 ? b.Radius * field.width / 20f : 7.5f;
+                float diameter = 2 * radius;
+                Box(new Rect(v.x - radius, v.y - radius, diameter, diameter), Ink);
+                Box(new Rect(v.x - radius + 2, v.y - radius + 2, diameter - 4, diameter - 4), radius > 9 ? Ember : Honey);
+                Box(new Rect(v.x - radius + 3, v.y - radius + 3, radius * .6f, 3), Cream);
             }
 
             DrawImpacts(now);
