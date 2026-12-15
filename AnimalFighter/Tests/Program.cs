@@ -4,6 +4,21 @@ var players = new[] { (1, "토끼"), (2, "여우") };
 const int minute = 60 * Match.TicksPerSecond;
 const int buffDuration = 5 * Match.TicksPerSecond;
 
+var foxes = new (int Id, string Name, string Character, int Slot)[]
+{
+    (12, "보리", "fox", 2), (35, "호두", "fox", 4), (54, "밤이", "fox", 1)
+};
+var sameCharacter = new Match("same-character", foxes);
+Check(foxes.All(entry => sameCharacter.Players.Single(p => p.Id == entry.Id).Slot == entry.Slot),
+    "같은 캐릭터를 골라도 대기실 번호를 유지");
+sameCharacter.Disconnect(12);
+sameCharacter.Step();
+sameCharacter.Disconnect(54);
+sameCharacter.Step();
+Check(sameCharacter.Results[0].Slot == 4 && sameCharacter.Results[0].Rank == 1 &&
+    foxes.All(entry => sameCharacter.Results.Single(p => p.Id == entry.Id).Slot == entry.Slot),
+    "이탈자와 우승자의 번호는 결과 순위와 무관하게 유지");
+
 var roster = new[] { (1, "빨강", "fox"), (2, "파랑", "rabbit"), (3, "초록", "turtle"), (4, "보라", "raccoon") };
 var animals = new Match("four", roster);
 animals.Input(1, 1, 0, 0, true);

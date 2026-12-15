@@ -25,6 +25,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         public TcpClient Tcp { get; } = tcp;
         public string Name = "";
         public string Character = "fox";
+        public int Slot;
         public Room? Room;
         public bool Ready;
         public IPEndPoint? Endpoint;
@@ -146,6 +147,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
             }
             peer.Name = name;
             peer.Room = room;
+            // 먼저 들어온 사람이 나가도 남은 사람의 번호는 바뀌지 않는다.
+            peer.Slot = Enumerable.Range(1, roomCapacity).First(slot => room.Members.All(p => p.Slot != slot));
             room.Members.Add(peer);
             peer.Send(PacketHelper.Frame(new { Type = "welcome", peer.Id, peer.Token, Maps = Match.AvailableMaps }));
             RoomState(room);
@@ -200,7 +203,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         RoomState(waiting);
         if (waiting.Members.Count < minimumPlayers || !waiting.Members.All(p => p.Ready)) return;
 
-        var roster = waiting.Members.Select(p => (p.Id, p.Name, p.Character)).ToList();
+        var roster = waiting.Members.Select(p => (p.Id, p.Name, p.Character, p.Slot)).ToList();
         var match = new Match(Guid.NewGuid().ToString("N"), roster, waiting.Map.Id);
         waiting.Game = match;
         foreach (var member in waiting.Members)
@@ -238,7 +241,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
     {
         Type = "room", RoomId = room.Id, Required = minimumPlayers, Capacity = roomCapacity,
         HostId = room.Host.Id, MapId = room.Map.Id, MapConfirmed = room.SelectedMap != null,
-        Players = room.Members.Select(p => new { p.Id, p.Name, p.Character, p.Ready }).ToArray()
+        Players = room.Members.Select(p => new { p.Id, p.Slot, p.Name, p.Character, p.Ready }).ToArray()
     });
 
     private static void Error(Client peer, string message) =>

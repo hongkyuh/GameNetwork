@@ -23,7 +23,7 @@ public sealed class Match
 
     private sealed class Fighter
     {
-        public int Id, Hp = 100, Kills, LastSeq = -1, OutTick = -1;
+        public int Id, Slot, Hp = 100, Kills, LastSeq = -1, OutTick = -1;
         public int SpeedUntil, RapidUntil, LargeUntil;
         public float LastShot = -30;
         public string Name = "";
@@ -72,7 +72,7 @@ public sealed class Match
 
     public List<PlayerView> Players => fighters.Values.Select(p => new PlayerView
     {
-        Id = p.Id, Name = p.Name, X = p.Position.X, Y = p.Position.Y,
+        Id = p.Id, Slot = p.Slot, Name = p.Name, X = p.Position.X, Y = p.Position.Y,
         Character = p.Character, Guarded = p.Guarded,
         Hp = p.Hp, Alive = p.Alive, Ready = true, Dx = (int)p.Facing.X, Dy = (int)p.Facing.Y,
         SpeedTicks = p.Alive ? Math.Max(0, p.SpeedUntil - Tick) : 0,
@@ -91,18 +91,23 @@ public sealed class Match
         : this(matchId, roster.Select(p => (p.Id, p.Name, "fox")).ToArray(), mapId) { }
 
     public Match(string matchId, IReadOnlyList<(int Id, string Name, string Character)> roster, string mapId = "plain")
+        : this(matchId, roster.Select((p, i) => (p.Id, p.Name, p.Character, i + 1)).ToArray(), mapId) { }
+
+    public Match(string matchId, IReadOnlyList<(int Id, string Name, string Character, int Slot)> roster, string mapId = "plain")
     {
         if (roster.Count is < 2 or > 4)
             throw new ArgumentOutOfRangeException(nameof(roster));
+        if (roster.Any(p => p.Slot is < 1 or > 4) || roster.DistinctBy(p => p.Slot).Count() != roster.Count)
+            throw new ArgumentException("참가자 번호는 1~4 사이에서 서로 달라야 합니다.", nameof(roster));
         MatchId = matchId;
         var map = FindMap(mapId) ?? Plain;
         MapId = map.Id;
         Obstacles = map.Obstacles;
         for (int i = 0; i < roster.Count; i++)
         {
-            var (id, name, character) = roster[i];
+            var (id, name, character, slot) = roster[i];
             if (!IsCharacter(character)) throw new ArgumentException("등록되지 않은 캐릭터입니다.", nameof(roster));
-            fighters.Add(id, new Fighter { Id = id, Name = name, Character = character, Position = Starts[i] });
+            fighters.Add(id, new Fighter { Id = id, Slot = slot, Name = name, Character = character, Position = Starts[i] });
         }
     }
 
@@ -383,7 +388,7 @@ public sealed class Match
             int bonus = Outcome == "WIN" && rank == 1 ? 30 : 0;
             Results.Add(new ResultView
             {
-                Id = p.Id, Name = p.Name, Character = p.Character, Rank = allLeft ? 0 : rank,
+                Id = p.Id, Slot = p.Slot, Name = p.Name, Character = p.Character, Rank = allLeft ? 0 : rank,
                 Kills = p.Kills, Hp = p.Hp, Left = p.Left,
                 Points = p.Left || allLeft ? 0 : 10 * p.Kills + bonus
             });

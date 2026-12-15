@@ -2,7 +2,7 @@ namespace AnimalFighter;
 
 public sealed class PlayerView
 {
-    public int Id, Hp, Dx, Dy;
+    public int Id, Slot, Hp, Dx, Dy;
     public int SpeedTicks, RapidTicks, LargeTicks;
     public string Character = "fox";
     public string Name = "";
@@ -30,7 +30,7 @@ public sealed class HitEvent
 
 public sealed class ResultView
 {
-    public int Id, Rank, Kills, Hp, Points;
+    public int Id, Slot, Rank, Kills, Hp, Points;
     public string Character = "fox";
     public string Name = "";
     public bool Left;
