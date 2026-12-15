@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Assets/Scripts/ArenaConnection.cs" Link="ArenaConnection.cs" />
+    <Compile Include="../Assets/Scripts/LobbyMaps.cs" Link="LobbyMaps.cs" />
     <Compile Include="../Assets/Scripts/ArenaTiles.cs" Link="ArenaTiles.cs" />
     <Compile Include="../Assets/Scripts/CombatFeedback.cs" Link="CombatFeedback.cs" />
     <Compile Include="../Assets/Scripts/CharacterArt.cs" Link="CharacterArt.cs" />

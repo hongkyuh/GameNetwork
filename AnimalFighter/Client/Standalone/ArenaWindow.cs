@@ -33,8 +33,10 @@ sealed class ArenaWindow : Form
     };
     static readonly RectangleF Field = new RectangleF(61, 82, 838, 503);
     readonly TextBox nickname = new(), host = new();
-    readonly Button primary = new(), leave = new();
+    readonly Button primary = new(), leave = new(), mapMenu = new();
     readonly Button[] choices = new Button[CharacterArt.Ids.Length];
+    readonly List<Button> mapButtons = new();
+    LobbyMaps maps = new(null);
     readonly System.Windows.Forms.Timer clock = new()
     {
         Interval = 15
@@ -80,7 +82,7 @@ sealed class ArenaWindow : Form
     bool? pendingReady;
     string pendingCharacter;
     Player LocalMember => Array.Find(room, member => member.Id == id);
-    bool AwaitingReply => pendingReady.HasValue || pendingCharacter != null;
+    bool AwaitingReply => pendingReady.HasValue || pendingCharacter != null || maps.Pending;
     float safeRadius = -1;
     long nextSend, previousFrame;
     int lastHitTick = -1;
@@ -116,7 +118,7 @@ sealed class ArenaWindow : Form
         MinimumSize = new Size(550, 400);
         DimensionField(nickname, "닉네임", 16, Arg("-nick", "여우" + Guid.NewGuid().ToString("N")[..4]));
         DimensionField(host, "서버 주소", 128, Arg("-host", "127.0.0.1"));
-        foreach (var button in new[] { primary, leave })
+        foreach (var button in new[] { primary, leave, mapMenu })
         {
             button.FlatStyle = FlatStyle.Flat;
             button.FlatAppearance.BorderSize = 0;
@@ -125,7 +127,13 @@ sealed class ArenaWindow : Form
             button.Cursor = Cursors.Hand;
         }
 
-        Controls.AddRange(new Control[] { nickname, host, primary, leave });
+        Controls.AddRange(new Control[] { nickname, host, primary, leave, mapMenu });
+        mapMenu.Click += (_, _) =>
+        {
+            maps.Toggle(LocalMember);
+            notice = "";
+            LayoutScreen();
+        };
         for (int i = 0; i < choices.Length; i++)
         {
             string key = CharacterArt.Ids[i];
@@ -153,6 +161,14 @@ sealed class ArenaWindow : Form
         Resize += (_, _) => LayoutScreen();
         Deactivate += (_, _) => held.Clear();
         KeyDown += (_, e) => held.Add(e.KeyCode);
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape && maps.Open && !maps.Pending)
+            {
+                maps.Close();
+                LayoutScreen();
+            }
+        };
         KeyUp += (_, e) => held.Remove(e.KeyCode);
         clock.Tick += (_, _) => Frame();
         FormClosed += (_, _) =>
@@ -172,6 +188,32 @@ sealed class ArenaWindow : Form
         box.BackColor = Cream;
         box.ForeColor = Ink;
         box.BorderStyle = BorderStyle.FixedSingle;
+    }
+
+    void SetMaps(MapInfo[] options)
+    {
+        maps = new LobbyMaps(options);
+        foreach (var button in mapButtons) button.Dispose();
+        mapButtons.Clear();
+        foreach (var map in maps.Options)
+        {
+            var button = new Button
+            {
+                Text = map.Name + " 선택",
+                BackColor = Gold, ForeColor = Ink, Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat, Visible = false
+            };
+            button.FlatAppearance.BorderSize = 0;
+            button.Click += (_, _) =>
+            {
+                if (!maps.Open || !maps.CanChoose(LocalMember) || AwaitingReply) return;
+                var request = maps.Select(map);
+                LayoutScreen();
+                _ = connection.Send(request);
+            };
+            mapButtons.Add(button);
+            Controls.Add(button);
+        }
     }
 
     Font Face(int pixels, bool bold)
@@ -198,11 +240,22 @@ sealed class ArenaWindow : Form
         Place(nickname, 506, 245, 375, 46);
         Place(host, 506, 339, 375, 46);
         var member = LocalMember;
+        mapMenu.Visible = view == View.Lobby && maps.HostId == id && maps.Current != null;
+        mapMenu.Text = maps.Open ? "닫기" : "맵 선택";
+        mapMenu.Enabled = maps.CanChoose(member) && !AwaitingReply;
+        Place(mapMenu, 756, 20, 142, 44);
+        for (int i = 0; i < mapButtons.Count; i++)
+        {
+            var button = mapButtons[i];
+            button.Visible = view == View.Lobby && maps.Open;
+            button.Enabled = mapMenu.Enabled;
+            Place(button, 473, 211 + 59 * i - (mapButtons.Count - 1) * 30, 390, 52);
+        }
         for (int i = 0; i < choices.Length; i++)
         {
             var choice = choices[i];
-            choice.Visible = view == View.Lobby;
-            if (view != View.Lobby) continue;
+            choice.Visible = view == View.Lobby && !maps.Open;
+            if (view != View.Lobby || maps.Open) continue;
             Place(choice, 60 + i * 212, 83, 202, 160);
             choice.Enabled = member != null && !member.Ready && !AwaitingReply;
             choice.Invalidate();
@@ -218,7 +271,7 @@ sealed class ArenaWindow : Form
             Place(primary, 556, 509, 340, 52);
             Place(leave, 61, 509, 140, 52);
             primary.Text = member?.Ready == true ? "준비 취소" : "준비하기";
-            primary.Enabled = member != null && !AwaitingReply;
+            primary.Enabled = member != null && !AwaitingReply && !maps.Open;
         }
         else if (view == View.Result)
         {
@@ -251,7 +304,7 @@ sealed class ArenaWindow : Form
             LayoutScreen();
             _ = connection.Join(host.Text.Trim(), tcpPort, udpPort, nickname.Text.Trim());
         }
-        else if (view == View.Lobby && !AwaitingReply && LocalMember is { } member)
+        else if (view == View.Lobby && !maps.Open && !AwaitingReply && LocalMember is { } member)
         {
             pendingReady = !member.Ready;
             notice = "";
@@ -269,7 +322,7 @@ sealed class ArenaWindow : Form
     void SelectCharacter(string key)
     {
         var member = LocalMember;
-        if (view != View.Lobby || member == null || member.Ready || AwaitingReply || member.Character == key)
+        if (view != View.Lobby || maps.Open || member == null || member.Ready || AwaitingReply || member.Character == key)
             return;
         pendingCharacter = key;
         notice = "";
@@ -284,6 +337,7 @@ sealed class ArenaWindow : Form
         connecting = false;
         pendingReady = null;
         pendingCharacter = null;
+        maps.Close();
         room = Array.Empty<Player>();
         id = 0;
         view = View.Connect;
@@ -373,6 +427,7 @@ sealed class ArenaWindow : Form
             case "welcome":
                 id = p.Id;
                 token = p.Token;
+                SetMaps(p.Maps);
                 connecting = false;
                 view = View.Lobby;
                 notice = "";
@@ -380,12 +435,14 @@ sealed class ArenaWindow : Form
                 break;
             case "room":
                 room = p.Players ?? Array.Empty<Player>();
+                maps.Sync(p, id);
                 required = p.Required;
                 capacity = Math.Max(required, p.Capacity);
                 if (LocalMember?.Character == pendingCharacter) pendingCharacter = null;
                 if (LocalMember?.Ready == pendingReady) pendingReady = null;
                 break;
             case "start":
+                maps.Close();
                 pendingReady = null;
                 pendingCharacter = null;
                 matchId = p.MatchId;
@@ -462,6 +519,7 @@ sealed class ArenaWindow : Form
 
                 pendingReady = null;
                 pendingCharacter = null;
+                maps.Close();
                 notice = p.Message;
                 break;
         }
@@ -628,12 +686,31 @@ sealed class ArenaWindow : Form
 
     void DrawLobby(Graphics g)
     {
-        string selected = LocalMember?.Character ?? "fox";
-        Caption(g, "캐릭터 선택", 56, 11, 510, 62, 35, Cream, true);
-        Caption(g, $"대기실   {room.Length} / {capacity}명", 734, 18, 170, 50, 20, Fog, true, true);
-        Fill(g, new RectangleF(60, 254, 838, 48), Ink);
-        Caption(g, CharacterArt.Label(selected), 73, 254, 82, 48, 19, Gold, true, true);
-        Caption(g, CharacterArt.Description(selected), 170, 254, 718, 48, 18, Cream);
+        Caption(g, maps.Open ? "맵 선택" : "캐릭터 선택", 56, 11, 212, 62, 35, Cream, true);
+        Caption(g, $"대기실   {room.Length} / {capacity}명", 270, 18, 175, 50, 20, Fog, true);
+        if (maps.Current != null)
+        {
+            float right = maps.HostId == id ? 734 : 898;
+            Caption(g, "현재 맵", right - 202, 18, 70, 50, 16, Fog, true, true);
+            Caption(g, maps.Current.Name, right - 132, 18, 84, 50, 21, Cream, true, true);
+            if (maps.Confirmed)
+                Caption(g, "확정", right - 48, 18, 48, 50, 16, Leaf, true, true);
+        }
+        if (maps.Open)
+        {
+            var map = maps.Current;
+            DrawField(g, new RectangleF(60, 84, 360, 216), map.Obstacles);
+            Fill(g, new RectangleF(438, 83, 460, 218), Pine);
+            Caption(g, map.Name, 473, 105, 390, 48, 28, Cream, true);
+            Caption(g, $"나무 상자 {map.Obstacles.Length}개", 473, 153, 390, 32, 18, Fog);
+        }
+        else
+        {
+            string selected = LocalMember?.Character ?? "fox";
+            Fill(g, new RectangleF(60, 254, 838, 48), Ink);
+            Caption(g, CharacterArt.Label(selected), 73, 254, 82, 48, 19, Gold, true, true);
+            Caption(g, CharacterArt.Description(selected), 170, 254, 718, 48, 18, Cream);
+        }
         for (int i = 0; i < capacity; i++)
         {
             float y = 317 + i * 44;
@@ -648,7 +725,9 @@ sealed class ArenaWindow : Form
             Fill(g, new RectangleF(61, y, 835, 39), Pine);
             Fill(g, new RectangleF(61, y, 6, 39), PlayerColors[i]);
             Sprite(g, Portrait(p.Character), new RectangleF(77, y + 2, 35, 35));
-            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 125, y, 454, 39, 19, Cream, true);
+            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 125, y, 360, 39, 19, Cream, true);
+            if (p.Id == maps.HostId)
+                Caption(g, "방장", 490, y, 74, 39, 17, Gold, true, true);
             Caption(g, CharacterArt.Label(p.Character), 586, y, 118, 39, 17, PlayerColors[i], true, true);
             Caption(g, p.Ready ? "준비 완료" : "준비 중", 735, y, 142, 39, 17, p.Ready ? Leaf : Fog, true, true);
         }
@@ -658,7 +737,22 @@ sealed class ArenaWindow : Form
         Caption(g, $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.", 57, 574, 842, 40, 17, Fog);
     }
 
-    static PointF Point(float x, float y) => new PointF(Field.X + (x + 10) * Field.Width / 20, Field.Y + (6 - y) * Field.Height / 12);
+    static PointF Point(float x, float y) => Point(Field, x, y);
+    static PointF Point(RectangleF field, float x, float y) => new(field.X + (x + 10) * field.Width / 20, field.Y + (6 - y) * field.Height / 12);
+
+    void DrawField(Graphics g, RectangleF field, Obstacle[] boxes)
+    {
+        Sprite(g, terrain, field);
+        foreach (var obstacle in boxes)
+        {
+            var middle = Point(field, obstacle.X, obstacle.Y);
+            float size = obstacle.Size * field.Width / 20;
+            var bounds = new RectangleF(middle.X - size / 2, middle.Y - size / 2, size, size);
+            Fill(g, new RectangleF(bounds.X + 3, bounds.Y + 5, size, size), Color.FromArgb(100, Ink));
+            Sprite(g, crate, bounds);
+        }
+    }
+
     void DrawGame(Graphics g)
     {
         double now = Now;
@@ -673,15 +767,7 @@ sealed class ArenaWindow : Form
                 Fill(g, new RectangleF(751 + 13 * i, 65, 10, 3), i < remaining ? Ember : Pine);
         }
         Fill(g, new RectangleF(Field.X - 3, Field.Y - 3, Field.Width + 6, Field.Height + 6), Ink);
-        Sprite(g, terrain, Field);
-        foreach (var obstacle in obstacles)
-        {
-            var middle = Point(obstacle.X, obstacle.Y);
-            float size = obstacle.Size * Field.Width / 20;
-            var bounds = new RectangleF(middle.X - size / 2, middle.Y - size / 2, size, size);
-            Fill(g, new RectangleF(bounds.X + 3, bounds.Y + 5, size, size), Color.FromArgb(100, Ink));
-            Sprite(g, crate, bounds);
-        }
+        DrawField(g, Field, obstacles);
         if (safeRadius >= 0)
         {
             var center = Point(0, 0);

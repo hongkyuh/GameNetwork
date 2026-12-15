@@ -39,6 +39,13 @@ namespace AnimalFighter.Client
     }
 
     [Serializable]
+    public class MapInfo
+    {
+        public string Id, Name;
+        public Obstacle[] Obstacles;
+    }
+
+    [Serializable]
     public class Pickup
     {
         public int Id;
@@ -74,8 +81,9 @@ namespace AnimalFighter.Client
     public class Packet
     {
         public string Type, Name, Token, MatchId, MapId, Outcome, Message, Character;
-        public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity;
-        public bool Ready, Fire, Sudden;
+        public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity, HostId;
+        public bool Ready, Fire, Sudden, MapConfirmed;
+        public MapInfo[] Maps;
         public float SafeRadius;
         public Player[] Players;
         public Bullet[] Bullets;

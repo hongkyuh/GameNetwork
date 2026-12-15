@@ -17,6 +17,7 @@ namespace AnimalFighter.Client
 
         Page page;
         ArenaConnection net;
+        LobbyMaps maps = new LobbyMaps(null);
         string nickname, host, note = "", token, matchId, outcome;
         int me, required = 2, capacity = 4, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
         bool connecting, sudden, readyPending;
@@ -103,6 +104,7 @@ namespace AnimalFighter.Client
             net?.Dispose();
             net = null;
             me = 0;
+            maps.Close();
             room = Array.Empty<Player>();
             connecting = false;
             readyPending = false;
@@ -190,18 +192,21 @@ namespace AnimalFighter.Client
                 case "welcome":
                     me = packet.Id;
                     token = packet.Token;
+                    maps = new LobbyMaps(packet.Maps);
                     page = Page.Lobby;
                     connecting = false;
                     note = "";
                     break;
                 case "room":
                     room = packet.Players ?? Array.Empty<Player>();
+                    maps.Sync(packet, me);
                     required = packet.Required;
                     capacity = Mathf.Max(required, packet.Capacity);
                     readyPending = false;
                     note = "";
                     break;
                 case "start":
+                    maps.Close();
                     matchId = packet.MatchId;
                     obstacles = packet.Obstacles ?? Array.Empty<Obstacle>();
                     items = packet.Items ?? Array.Empty<Pickup>();
@@ -268,6 +273,7 @@ namespace AnimalFighter.Client
                     else
                     {
                         readyPending = false;
+                        maps.Close();
                         note = packet.Message;
                     }
 
@@ -367,11 +373,8 @@ namespace AnimalFighter.Client
         }
 
         void Controls() => Text(new Rect(52, 590, 854, 43), "WASD / 방향키    이동·조준         SPACE    기본 공격", 16, Fog);
-        void DrawLobby()
+        void DrawCharacters(Player mine)
         {
-            Title($"대기실   /   {room.Length}명 입장 · 정원 {capacity}명");
-            Text(new Rect(460, 35, 446, 39), $"{required}명 이상 모여 모두 준비하면 시작합니다.", 18, Fog, false, TextAnchor.MiddleRight);
-            var mine = Array.Find(room, p => p.Id == me);
             bool mineReady = mine != null && mine.Ready;
             bool canChoose = mine != null && !mineReady && !readyPending;
             string selected = CharacterId(mine?.Character);
@@ -392,6 +395,40 @@ namespace AnimalFighter.Client
                     _ = net.Send(new Packet { Type = "select", Character = id });
             }
             Text(new Rect(55, 236, 850, 37), CharacterArt.Description(selected), 17, Cream, false, TextAnchor.MiddleCenter);
+        }
+
+        void DrawMaps(Player mine)
+        {
+            var map = maps.Current;
+            DrawField(new Rect(55, 119, 250, 150), map.Obstacles);
+            Box(new Rect(320, 119, 585, 150), Pine);
+            Text(new Rect(353, 138, 195, 50), map.Name, 26, Cream, true);
+            Text(new Rect(353, 188, 195, 40), $"나무 상자 {map.Obstacles.Length}개", 18, Fog);
+            for (int i = 0; i < maps.Options.Length; i++)
+            {
+                var option = maps.Options[i];
+                float y = 168 + i * 60 - (maps.Options.Length - 1) * 30;
+                if (Button(new Rect(573, y, 300, 52), option.Name + " 선택", maps.CanChoose(mine) && !readyPending))
+                    _ = net.Send(maps.Select(option));
+            }
+        }
+
+        void DrawLobby()
+        {
+            var mine = Array.Find(room, p => p.Id == me);
+            bool mineReady = mine != null && mine.Ready;
+            Title($"대기실   /   {room.Length}명 입장 · 정원 {capacity}명");
+            Text(new Rect(460, 76, 446, 33), $"{required}명 이상 모여 모두 준비하면 시작합니다.", 17, Fog, false, TextAnchor.MiddleRight);
+            if (maps.Current != null)
+            {
+                Text(new Rect(505, 28, 75, 46), "현재 맵", 17, Fog, true);
+                Text(new Rect(585, 28, 90, 46), maps.Current.Name, 22, Cream, true);
+                if (maps.Confirmed) Text(new Rect(680, 28, 65, 46), "확정", 17, Leaf, true);
+                if (me == maps.HostId && Button(new Rect(755, 28, 150, 46), maps.Open ? "닫기" : "맵 선택", maps.CanChoose(mine) && !readyPending))
+                    maps.Toggle(mine);
+            }
+            if (maps.Open) DrawMaps(mine);
+            else DrawCharacters(mine);
             for (int i = 0; i < capacity; i++)
             {
                 float y = 280 + i * 49;
@@ -407,12 +444,14 @@ namespace AnimalFighter.Client
                 string character = CharacterId(p.Character);
                 Box(new Rect(row.x, y, 5, row.height), PlayerColors[i]);
                 GUI.DrawTexture(new Rect(73, y + 2, 39, 39), characters[character]);
-                Text(new Rect(126, y, 454, 43), p.Name + (p.Id == me ? "  (나)" : ""), 19, Cream, true);
+                Text(new Rect(126, y, 360, 43), p.Name + (p.Id == me ? "  (나)" : ""), 19, Cream, true);
+                if (p.Id == maps.HostId)
+                    Text(new Rect(490, y, 74, 43), "방장", 17, Honey, true, TextAnchor.MiddleCenter);
                 Text(new Rect(591, y, 130, 43), CharacterArt.Label(character), 17, Fog);
                 Text(new Rect(724, y, 156, 43), p.Ready ? "준비 완료" : "준비 중", 17, p.Ready ? Leaf : Fog, false, TextAnchor.MiddleRight);
             }
 
-            if (Button(new Rect(552, 498, 354, 57), mineReady ? "준비 취소" : "준비하기", mine != null && !readyPending))
+            if (Button(new Rect(552, 498, 354, 57), mineReady ? "준비 취소" : "준비하기", mine != null && !readyPending && !maps.Open))
             {
                 readyPending = true;
                 _ = net.Send(new Packet { Type = "ready", Ready = !mineReady });
@@ -425,7 +464,21 @@ namespace AnimalFighter.Client
         }
 
         string CharacterId(string id) => id != null && characters.ContainsKey(id) ? id : "fox";
-        Vector2 Point(float x, float y) => new Vector2(field.center.x + x * field.width / 20f, field.center.y - y * field.height / 12f);
+        Vector2 Point(float x, float y) => Point(field, x, y);
+        static Vector2 Point(Rect area, float x, float y) => new Vector2(area.center.x + x * area.width / 20f, area.center.y - y * area.height / 12f);
+        void DrawField(Rect area, Obstacle[] boxes)
+        {
+            GUI.DrawTexture(area, grass);
+            foreach (var obstacle in boxes)
+            {
+                Vector2 center = Point(area, obstacle.X, obstacle.Y);
+                float side = obstacle.Size * area.width / 20f;
+                var rect = new Rect(center.x - side / 2, center.y - side / 2, side, side);
+                Box(new Rect(rect.x + 2, rect.yMax - 2, side - 4, 6), Opacity(Ink, .45f));
+                GUI.DrawTexture(rect, crate);
+            }
+        }
+
         void DrawMatch()
         {
             float now = Time.unscaledTime;
@@ -435,15 +488,7 @@ namespace AnimalFighter.Client
             int clockSize = sudden && remaining <= 10 ? 42 + Mathf.RoundToInt(3 * pulse) : 39;
             Text(new Rect(633, 9, 265, 65), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), clockSize, sudden ? warning : Cream, true, TextAnchor.MiddleRight);
             Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), sudden ? Color.Lerp(Signal, Ember, .35f + .5f * pulse) : Ink);
-            GUI.DrawTexture(field, grass);
-            foreach (var obstacle in obstacles)
-            {
-                Vector2 center = Point(obstacle.X, obstacle.Y);
-                float side = obstacle.Size * field.width / 20f;
-                var rect = new Rect(center.x - side / 2, center.y - side / 2, side, side);
-                Box(new Rect(rect.x + 2, rect.yMax - 2, side - 4, 6), Opacity(Ink, .45f));
-                GUI.DrawTexture(rect, crate);
-            }
+            DrawField(field, obstacles);
             if (safeRadius >= 0)
                 Zone();
             foreach (var item in items)
