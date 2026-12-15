@@ -43,6 +43,18 @@ namespace AnimalFighter.Client
     {
         public string Id, Name;
         public Obstacle[] Obstacles;
+        public bool IsRailway => Id == RailwayArt.MapId;
+        public string Rule => IsRailway ? "20초마다 10초 통과" : $"나무 상자 {Obstacles.Length}개";
+        public string Danger => IsRailway ? "접촉 시 즉시 탈락" : "상자 뒤로 엄폐";
+        public string Shot => IsRailway ? "총알은 열차 통과" : "상자가 총알 차단";
+    }
+
+    [Serializable]
+    public class TrainView
+    {
+        public int Warning;
+        public float Front, Rear, HalfHeight;
+        public bool Visible => HalfHeight > 0 && (Warning > 0 || Front > Rear);
     }
 
     [Serializable]
@@ -84,6 +96,7 @@ namespace AnimalFighter.Client
         public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity, HostId;
         public bool Ready, Fire, Sudden, MapConfirmed;
         public MapInfo[] Maps;
+        public TrainView Train;
         public float SafeRadius;
         public Player[] Players;
         public Bullet[] Bullets;

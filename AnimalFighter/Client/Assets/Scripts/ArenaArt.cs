@@ -10,6 +10,20 @@ namespace AnimalFighter.Client
 
         public static Texture2D Tile(string[] rows) => Sprite(rows, pixel => ArenaTiles.Color(pixel), false);
 
+        public static Texture2D RailImage(int[,] pixels)
+        {
+            int w = pixels.GetLength(0), h = pixels.GetLength(1);
+            var texture = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            var colors = new Color32[w * h];
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (pixels[x, y] != 0) colors[(h - y - 1) * w + x] = Tint(pixels[x, y]);
+            texture.SetPixels32(colors);
+            texture.filterMode = FilterMode.Point;
+            texture.Apply(false, true);
+            return texture;
+        }
+
         public static Texture2D CharacterSprite(string id, bool hit = false) =>
             Sprite(CharacterArt.Rows(id), CharacterArt.Color, hit);
 

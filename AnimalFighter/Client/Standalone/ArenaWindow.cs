@@ -40,6 +40,11 @@ sealed class ArenaWindow : Form
     readonly Dictionary<int, PointF> positions = new();
     readonly Dictionary<(int, bool), Font> fonts = new();
     readonly Bitmap terrain = CreateTerrain();
+    readonly Bitmap yard = RailImage(RailwayArt.Yard());
+    readonly Bitmap warningLane = RailImage(RailwayArt.WarningLane());
+    readonly Bitmap[] cars = Enumerable.Range(0, RailwayArt.CarKinds).Select(i => RailImage(RailwayArt.Car(i))).ToArray();
+    bool railway;
+    TrainView train;
     readonly Bitmap crate = CreateTile(ArenaTiles.Crate);
     readonly Bitmap arrow = CreateTile(ArenaTiles.LocalArrow);
     readonly Bitmap[] scarves = Enumerable.Range(1, 4).Select(slot => CreateTile(ArenaTiles.Scarf(slot))).ToArray();
@@ -246,7 +251,7 @@ sealed class ArenaWindow : Form
             var button = mapButtons[i];
             button.Visible = view == View.Lobby && maps.Open;
             button.Enabled = mapMenu.Enabled;
-            Place(button, 473, 211 + 59 * i - (mapButtons.Count - 1) * 30, 390, 52);
+            Place(button, 60 + 426 * i, 249, 412, 52);
         }
         for (int i = 0; i < choices.Length; i++)
         {
@@ -390,6 +395,7 @@ sealed class ArenaWindow : Form
                 sudden = state.Sudden;
                 feedback.SetSudden(sudden, seconds);
                 safeRadius = state.SafeRadius;
+                train = state.Train;
                 fighters = state.Players ?? Array.Empty<Player>();
                 bullets = state.Bullets ?? Array.Empty<Bullet>();
                 items = state.Items ?? Array.Empty<Pickup>();
@@ -443,6 +449,8 @@ sealed class ArenaWindow : Form
                 pendingReady = null;
                 pendingCharacter = null;
                 matchId = p.MatchId;
+                railway = p.MapId == RailwayArt.MapId;
+                train = null;
                 view = View.Game;
                 remaining = 120;
                 tick = -1;
@@ -573,6 +581,15 @@ sealed class ArenaWindow : Form
 
     static Color TileColor(int rgb) => Color.FromArgb(255, Color.FromArgb(rgb));
 
+    static Bitmap RailImage(int[,] pixels)
+    {
+        var image = new Bitmap(pixels.GetLength(0), pixels.GetLength(1));
+        for (int y = 0; y < image.Height; y++)
+        for (int x = 0; x < image.Width; x++)
+            if (pixels[x, y] != 0) image.SetPixel(x, y, TileColor(pixels[x, y]));
+        return image;
+    }
+
     static Bitmap CreateTile(string[] pixels)
     {
         var image = new Bitmap(pixels[0].Length, pixels.Length);
@@ -701,18 +718,26 @@ sealed class ArenaWindow : Form
         if (maps.Current != null)
         {
             float right = maps.HostId == id ? 734 : 898;
-            Caption(g, "현재 맵", right - 202, 18, 70, 50, 16, Fog, true, true);
-            Caption(g, maps.Current.Name, right - 132, 18, 84, 50, 21, Cream, true, true);
+            Caption(g, "현재 맵", right - 235, 18, 70, 50, 16, Fog, true, true);
+            Caption(g, maps.Current.Name, right - 165, 18, 117, 50, 21, Cream, true, true);
             if (maps.Confirmed)
                 Caption(g, "확정", right - 48, 18, 48, 50, 16, Leaf, true, true);
         }
         if (maps.Open)
         {
-            var map = maps.Current;
-            DrawField(g, new RectangleF(60, 84, 360, 216), map.Obstacles);
-            Fill(g, new RectangleF(438, 83, 460, 218), Pine);
-            Caption(g, map.Name, 473, 105, 390, 48, 28, Cream, true);
-            Caption(g, $"나무 상자 {map.Obstacles.Length}개", 473, 153, 390, 32, 18, Fog);
+            for (int i = 0; i < maps.Options.Length; i++)
+            {
+                var map = maps.Options[i];
+                float x = 60 + 426 * i;
+                Fill(g, new RectangleF(x, 83, 412, 166), Pine);
+                var preview = new RectangleF(x + 12, 100, 220, 132);
+                DrawField(g, preview, map.Obstacles, map.IsRailway);
+                if (map.IsRailway) DrawTrain(g, preview, RailwayArt.Preview);
+                Caption(g, map.Name, x + 244, 99, 164, 39, 23, Cream, true);
+                Caption(g, map.Rule, x + 244, 142, 164, 26, 16, Fog);
+                Caption(g, map.Danger, x + 244, 169, 164, 26, 16, map.IsRailway ? Gold : Fog);
+                Caption(g, map.Shot, x + 244, 196, 164, 26, 16, Fog);
+            }
         }
         else
         {
@@ -744,15 +769,17 @@ sealed class ArenaWindow : Form
 
         string hint = LocalMember?.Ready == true ? "준비 취소 후 변경할 수 있습니다." : "";
         Caption(g, notice.Length > 0 ? notice : hint, 216, 507, 330, 56, 16, notice.Length > 0 ? Gold : Fog, false, true);
-        Caption(g, $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.", 57, 574, 842, 40, 17, Fog);
+        string rules = maps.Current?.IsRailway == true ? "열차 진입 3초 전 선로가 빨갛게 변합니다. 열차에 닿으면 즉시 탈락합니다." :
+            $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.";
+        Caption(g, rules, 57, 574, 842, 40, 17, Fog);
     }
 
     static PointF Point(float x, float y) => Point(Field, x, y);
     static PointF Point(RectangleF field, float x, float y) => new(field.X + (x + 10) * field.Width / 20, field.Y + (6 - y) * field.Height / 12);
 
-    void DrawField(Graphics g, RectangleF field, Obstacle[] boxes)
+    void DrawField(Graphics g, RectangleF field, Obstacle[] boxes, bool isRailway)
     {
-        Sprite(g, terrain, field);
+        Sprite(g, isRailway ? yard : terrain, field);
         foreach (var obstacle in boxes)
         {
             var middle = Point(field, obstacle.X, obstacle.Y);
@@ -763,13 +790,31 @@ sealed class ArenaWindow : Form
         }
     }
 
+    void DrawTrain(Graphics g, RectangleF field, TrainView pass)
+    {
+        float unit = field.Width / 20, center = field.Y + field.Height / 2;
+        if (pass.Warning > 0)
+        {
+            var path = new RectangleF(field.X, center - 1.25f * unit, field.Width, 2.5f * unit);
+            Fill(g, path, Color.FromArgb(154 + (int)(36 * Math.Sin(Now * 12)), 242, 33, 23));
+            Sprite(g, warningLane, path);
+            return;
+        }
+        var state = g.Save();
+        g.SetClip(field, CombineMode.Intersect);
+        float height = pass.HalfHeight * 2 * unit;
+        foreach (var car in RailwayArt.Cars(pass))
+            Sprite(g, cars[car.Kind], new RectangleF(field.X + (car.Left + 10) * unit, center - height / 2, car.Width * unit, height));
+        g.Restore(state);
+    }
+
     void DrawGame(Graphics g)
     {
         double now = Now;
         bool finalSeconds = sudden && remaining <= 10;
         float pulse = sudden ? feedback.Pulse(now, remaining) : 0;
         Color clockColor = finalSeconds ? Ember : sudden ? Gold : Cream;
-        Caption(g, sudden ? "서든데스" : "애니멀 파이터", 58, 12, 495, 59, 30, sudden ? Gold : Cream, true);
+        Caption(g, sudden ? "서든데스" : railway ? "폭주 열차" : "애니멀 파이터", 58, 12, 315, 59, 30, sudden ? Gold : Cream, true);
         Caption(g, $"{remaining / 60:00}:{remaining % 60:00}", 733, 9, 166, 58, finalSeconds ? 43 : 38, clockColor, true, true);
         if (finalSeconds)
         {
@@ -777,7 +822,14 @@ sealed class ArenaWindow : Form
                 Fill(g, new RectangleF(751 + 13 * i, 65, 10, 3), i < remaining ? Ember : Pine);
         }
         Fill(g, new RectangleF(Field.X - 3, Field.Y - 3, Field.Width + 6, Field.Height + 6), Ink);
-        DrawField(g, Field, obstacles);
+        DrawField(g, Field, obstacles, railway);
+        if (railway && train?.Visible == true)
+        {
+            DrawTrain(g, Field, train);
+            bool warning = train.Warning > 0;
+            Fill(g, new RectangleF(354, 17, 252, 46), warning ? Color.FromArgb(177, 41, 31) : Pine);
+            Caption(g, warning ? $"열차 진입 {train.Warning}초 전" : "열차 통과 중", 354, 17, 252, 46, 22, warning ? Color.White : Gold, true, true);
+        }
         if (safeRadius >= 0)
         {
             var center = Point(0, 0);
@@ -997,6 +1049,9 @@ sealed class ArenaWindow : Form
             clock.Dispose();
             connection?.Dispose();
             terrain.Dispose();
+            yard.Dispose();
+            warningLane.Dispose();
+            foreach (var car in cars) car.Dispose();
             crate.Dispose();
             arrow.Dispose();
             foreach (var scarf in scarves)
