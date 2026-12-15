@@ -214,7 +214,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         Broadcast(waiting, new
         {
             Type = "start", RoomId = waiting.Id, match.MatchId, match.MapId, match.Tick,
-            match.Remaining, match.Players, match.SafeRadius, match.Obstacles, match.Items
+            match.Remaining, match.Players, match.SafeRadius, match.Obstacles, match.Items, match.Ice
         });
         Console.WriteLine($"[시작] 방 {waiting.Id}, {match.MatchId}, {waiting.Members.Count}명");
     }
@@ -300,7 +300,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
                     var data = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         Type = "state", game.MatchId, game.MapId, game.Tick, game.Remaining, game.Sudden,
-                        game.SafeRadius, game.Train, game.Players, game.Bullets, game.Items
+                        game.SafeRadius, game.Train, game.Ice, game.Players, game.Bullets, game.Items
                     }, PacketHelper.Json);
                     foreach (var peer in room.Members)
                         if (peer.Endpoint != null) snapshots.Add((data, peer.Endpoint));
@@ -317,7 +317,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
     private void Finish(Room room, Match game)
     {
         completed.Writer.TryWrite(game);
-        Broadcast(room, new { Type = "end", game.MatchId, game.Outcome, game.Results });
+        Broadcast(room, new { Type = "end", game.MatchId, game.Outcome, game.Results, game.Ice });
         Console.WriteLine($"[종료] 방 {room.Id}, {game.MatchId}, {game.Outcome}");
         room.Game = null;
         foreach (var peer in room.Members) peer.Ready = false;

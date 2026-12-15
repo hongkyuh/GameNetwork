@@ -208,6 +208,80 @@ Check(hp.Tick == 2 * minute && hp.Outcome == "WIN" && hp.Results[0].Id == 1
 
 CheckRailway();
 CheckStorm();
+CheckIce();
+
+void CheckIce()
+{
+    const int second = Match.TicksPerSecond;
+    var patterns = new HashSet<string>();
+    for (int pattern = 0; pattern < IceFloor.Patterns; pattern++)
+    {
+        var floor = new IceFloor(pattern);
+        var order = new List<int>();
+        var remaining = Enumerable.Range(0, 15).ToHashSet();
+        for (int step = 1; step <= 11; step++)
+        {
+            int tick = 8 * step * second;
+            floor.Advance(tick - 2 * second);
+            int cell = floor.State.Cracking;
+            if (floor.State.Warning != 2 || !remaining.Contains(cell) ||
+                (step <= 6 && cell % 5 is not (0 or 4)) || (step == 7 && cell != 7))
+                throw new InvalidOperationException("빙판 경고 순서");
+            var center = new System.Numerics.Vector2(cell % 5 * 4 - 8, 4 - cell / 5 * 4);
+            if (floor.CanSpawn(center) || floor.IsWater(center)) throw new InvalidOperationException("경고 중 빙판");
+            floor.Advance(tick - second);
+            if (floor.State.Warning != 1 || floor.State.Cracking != cell) throw new InvalidOperationException("빙판 경고 시간");
+            floor.Advance(tick);
+            order.Add(cell);
+            remaining.Remove(cell);
+            if (!floor.IsWater(center) || floor.CanSpawn(center) || floor.State.Warning != 0 ||
+                floor.State.BrokenMask != order.Sum(n => 1 << n))
+                throw new InvalidOperationException("빙판 붕괴 판정");
+
+            var visited = new HashSet<int>();
+            var todo = new Queue<int>();
+            todo.Enqueue(remaining.First());
+            while (todo.TryDequeue(out int at))
+            {
+                if (!visited.Add(at)) continue;
+                foreach (int next in remaining)
+                    if (Math.Abs(next / 5 - at / 5) + Math.Abs(next % 5 - at % 5) == 1)
+                        todo.Enqueue(next);
+            }
+            if (!remaining.SetEquals(visited)) throw new InvalidOperationException($"빙판 고립 {pattern}, {step}");
+        }
+        var final = floor.State;
+        for (int tick = 88 * second + 1; tick <= 120 * second; tick++) floor.Advance(tick);
+        if (remaining.Count != 4 || floor.State != final) throw new InvalidOperationException("마지막 4칸 유지");
+        patterns.Add(string.Join(",", order));
+    }
+    Check(patterns.Count == 64, "빙판 64가지 순서의 704단계에서 경고 시간과 상하좌우 연결 확인");
+    Check(IceFloor.Cell(new(-10, 6)) == 0 && IceFloor.Cell(new(10, -6)) == 14 &&
+        IceFloor.Cell(new(0, 0)) == 7, "맵 가장자리와 정중앙의 빙판 번호");
+
+    var fall = new Match("fall", players, "ice");
+    fall.TryPlaceItem("heal", new(0, 0));
+    Advance(fall, 56 * second);
+    Check(fall.Ice?.BrokenMask == 0b10001_10101_10001 && fall.Items.All(p => IceFloor.Cell(new(p.X, p.Y)) != 7),
+        "양 끝 열과 정중앙이 사라지면 8칸이 남고 물에 빠진 아이템은 사라짐");
+    fall.Input(1, 1, -1, 0, false);
+    Advance(fall, second);
+    Check(fall.Finished && fall.Results[0].Id == 2 && fall.Results[0].Kills == 0 && !fall.Results[1].Left,
+        "이미 무너진 칸에 들어가도 즉시 탈락하며 상대에게 킬을 주지 않음");
+
+    var simultaneous = new Match("ice-draw", new[] { (1, "거북", "turtle"), (2, "여우", "fox") }, "ice");
+    simultaneous.Input(1, 1, 1, 1, false);
+    simultaneous.Input(2, 1, -1, 1, false);
+    Advance(simultaneous, 42);
+    simultaneous.Input(1, 2, 0, 0, false);
+    simultaneous.Input(2, 2, 0, 0, false);
+    Advance(simultaneous, 56 * second - 1 - simultaneous.Tick);
+    Check(simultaneous.Ice is { Cracking: 7, Warning: 1 } && simultaneous.Players[0].Guarded,
+        "정중앙 붕괴 직전까지 두 캐릭터 모두 생존");
+    simultaneous.Step();
+    Check(simultaneous.Outcome == "DRAW" && simultaneous.HitsThisTick.Count == 2 &&
+        simultaneous.Results.All(p => p.Hp == 0 && p.Kills == 0), "방어 상태여도 낙하하고 마지막 두 명이 함께 빠지면 무승부");
+}
 
 void CheckStorm()
 {

@@ -50,6 +50,7 @@ namespace AnimalFighter.Client
                 switch (Id)
                 {
                     case FieldArt.Storm: return ("60초 남으면 시작", "구역 밖 초당 5 피해", "10초마다 원 축소");
+                    case IceArt.MapId: return ("8초마다 한 칸 붕괴", "물에 빠지면 탈락", "2초 전 균열 경고");
                     case RailwayArt.MapId: return ("20초마다 10초 통과", "접촉 시 즉시 탈락", "총알은 열차 통과");
                     default: return ($"나무 상자 {Obstacles.Length}개", "상자 뒤로 엄폐", "상자가 총알 차단");
                 }
@@ -63,10 +64,28 @@ namespace AnimalFighter.Client
                 switch (Id)
                 {
                     case FieldArt.Storm: return "서든데스에 안전 구역이 줄어듭니다. 점선은 다음 경계이고 보라색 영역에서는 초당 체력 5를 잃습니다.";
+                    case IceArt.MapId: return "양 끝 열과 정중앙부터 무너집니다. 빙판이 주황색으로 변하면 2초 안에 다른 칸으로 피하세요.";
                     case RailwayArt.MapId: return "열차 진입 3초 전 선로가 빨갛게 변합니다. 열차에 닿으면 즉시 탈락합니다.";
                     default: return null;
                 }
             }
+        }
+    }
+
+    [Serializable]
+    public class IceView
+    {
+        public int BrokenMask, Cracking, Warning;
+        public bool IsWater(int cell) => (BrokenMask & (1 << cell)) != 0;
+        public int Tile(int cell, bool flash) =>
+            cell == Cracking && Warning > 0 ? (flash ? 4 : 3) : cell % 3;
+        public string Label(int remaining)
+        {
+            if (Warning > 0) return $"빙판 붕괴 {Warning}초 전";
+            int count = 15;
+            for (int i = 0; i < 15; i++)
+                if (IsWater(i)) count--;
+            return count == 4 ? "최종 빙판 4칸   붕괴 종료" : $"빙판 {count}칸   {(remaining - 1) % 8 + 1}초 뒤 붕괴";
         }
     }
 
@@ -118,6 +137,7 @@ namespace AnimalFighter.Client
         public bool Ready, Fire, Sudden, MapConfirmed;
         public MapInfo[] Maps;
         public TrainView Train;
+        public IceView Ice;
         public float SafeRadius;
         public Player[] Players;
         public Bullet[] Bullets;

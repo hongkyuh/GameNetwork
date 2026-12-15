@@ -40,6 +40,9 @@ namespace AnimalFighter.Client
         Texture2D yard, warningLane;
         readonly Texture2D[] cars = new Texture2D[RailwayArt.CarKinds];
         Texture2D grassland;
+        Texture2D water;
+        readonly Texture2D[] tiles = new Texture2D[5];
+        IceView ice;
         readonly Dictionary<int, Texture2D> storms = new Dictionary<int, Texture2D>();
         string mapId;
         TrainView train;
@@ -85,6 +88,8 @@ namespace AnimalFighter.Client
                 udpPort = 7778;
             grass = Meadow();
             grassland = PixelImage(FieldArt.Grassland());
+            water = PixelImage(IceArt.Water());
+            for (int i = 0; i < tiles.Length; i++) tiles[i] = PixelImage(IceArt.Tile(i));
             foreach (int r in FieldArt.Radii) storms.Add(r, PixelImage(FieldArt.StormRing(r)));
             yard = PixelImage(RailwayArt.Yard());
             warningLane = PixelImage(RailwayArt.WarningLane());
@@ -176,6 +181,7 @@ namespace AnimalFighter.Client
                     feedback.SetSudden(sudden, now);
                     safeRadius = state.SafeRadius;
                     train = state.Train;
+                    ice = state.Ice;
                 }
             }
 
@@ -228,6 +234,7 @@ namespace AnimalFighter.Client
                     matchId = packet.MatchId;
                     mapId = packet.MapId;
                     train = null;
+                    ice = packet.Ice;
                     obstacles = packet.Obstacles ?? Array.Empty<Obstacle>();
                     items = packet.Items ?? Array.Empty<Pickup>();
                     collected.Clear();
@@ -272,6 +279,7 @@ namespace AnimalFighter.Client
                     if (packet.MatchId != matchId || page != Page.Play)
                         return;
                     scores = packet.Results ?? Array.Empty<Score>();
+                    ice = packet.Ice;
                     outcome = packet.Outcome;
                     if (lastKnockout >= 0 && Time.unscaledTime < lastKnockout + .30f)
                     {
@@ -307,6 +315,8 @@ namespace AnimalFighter.Client
             Destroy(grass);
             Destroy(yard);
             Destroy(grassland);
+            Destroy(water);
+            foreach (var tile in tiles) Destroy(tile);
             foreach (var storm in storms.Values) Destroy(storm);
             Destroy(warningLane);
             foreach (var car in cars) Destroy(car);
@@ -446,7 +456,7 @@ namespace AnimalFighter.Client
                 float x = 55 + 432 * (i % 2), y = 119 + 187 * (i / 2);
                 Box(new Rect(x, y, 418, 128), Pine);
                 var preview = new Rect(x + 10, y + 10, 180, 108);
-                DrawField(preview, option.Obstacles, option.Id);
+                DrawField(preview, option.Obstacles, option.Id, IceArt.Preview);
                 if (option.Id == RailwayArt.MapId) DrawTrain(preview, RailwayArt.Preview);
                 if (option.Id == FieldArt.Storm) GUI.DrawTexture(preview, storms[4]);
                 var info = option.Description;
@@ -515,8 +525,21 @@ namespace AnimalFighter.Client
         string CharacterId(string id) => id != null && characters.ContainsKey(id) ? id : "fox";
         Vector2 Point(float x, float y) => Point(field, x, y);
         static Vector2 Point(Rect area, float x, float y) => new Vector2(area.center.x + x * area.width / 20f, area.center.y - y * area.height / 12f);
-        void DrawField(Rect area, Obstacle[] boxes, string fieldId)
+        void DrawField(Rect area, Obstacle[] boxes, string fieldId, IceView floor)
         {
+            if (fieldId == IceArt.MapId && floor != null)
+            {
+                GUI.DrawTexture(area, water);
+                float width = area.width / 5, height = area.height / 3;
+                bool flash = floor != IceArt.Preview && (int)(Time.unscaledTime * 5) % 2 == 0;
+                for (int i = 0; i < 15; i++)
+                {
+                    if (floor.IsWater(i)) continue;
+                    var tile = new Rect(area.x + i % 5 * width, area.y + i / 5 * height, width, height);
+                    GUI.DrawTexture(tile, tiles[floor.Tile(i, flash)]);
+                }
+                return;
+            }
             GUI.DrawTexture(area, fieldId == RailwayArt.MapId ? yard : fieldId == FieldArt.Storm ? grassland : grass);
             foreach (var obstacle in boxes)
             {
@@ -556,7 +579,13 @@ namespace AnimalFighter.Client
             Text(new Rect(633, 9, 265, 65), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), clockSize, sudden ? warning : Cream, true, TextAnchor.MiddleRight);
             Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), sudden ? Color.Lerp(Signal, Ember, .35f + .5f * pulse) : Ink);
             var mine = Array.Find(players, p => p.Id == me);
-            DrawField(field, obstacles, mapId);
+            DrawField(field, obstacles, mapId, ice);
+            if (mapId == IceArt.MapId && ice != null)
+            {
+                var bar = new Rect(320, 17, 320, 46);
+                Box(bar, ice.Warning > 0 ? Tint(0xB9331F) : Tint(0x205776));
+                Text(bar, ice.Label(remaining), 20, Color.white, true, TextAnchor.MiddleCenter);
+            }
             if (mapId == RailwayArt.MapId && train?.Visible == true)
             {
                 DrawTrain(field, train);

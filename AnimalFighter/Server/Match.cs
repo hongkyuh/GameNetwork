@@ -65,7 +65,10 @@ public sealed class Match
         new(-4.6f, -1.55f, 1.4f), new(4.6f, -1.55f, 1.4f),
         new(-4.6f, 1.55f, 1.4f), new(4.6f, 1.55f, 1.4f)
     });
-    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain, Storm, Railway };
+    public static readonly MapInfo IceMap = new("ice", "균열 빙판", Array.Empty<Obstacle>());
+    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain, Storm, IceMap, Railway };
+    private readonly IceFloor? ice;
+    public IceView? Ice => ice?.State;
     public static MapInfo? FindMap(string id) => AvailableMaps.FirstOrDefault(map => map.Id == id);
     public IReadOnlyList<Obstacle> Obstacles { get; }
     public string MatchId { get; }
@@ -115,12 +118,15 @@ public sealed class Match
         var map = FindMap(mapId) ?? Plain;
         MapId = map.Id;
         Obstacles = map.Obstacles;
+        if (map == IceMap) ice = new IceFloor(Random.Shared.Next(IceFloor.Patterns));
         for (int i = 0; i < roster.Count; i++)
         {
             var (id, name, character, slot) = roster[i];
             if (!IsCharacter(character)) throw new ArgumentException("등록되지 않은 캐릭터입니다.", nameof(roster));
             int spawn = map == Railway && roster.Count == 2 && i == 1 ? 3 : i;
-            fighters.Add(id, new Fighter { Id = id, Slot = slot, Name = name, Character = character, Position = Starts[spawn] });
+            var position = Starts[spawn];
+            if (ice != null) position = new Vector2(Math.Sign(position.X) * 4, Math.Sign(position.Y) * 4);
+            fighters.Add(id, new Fighter { Id = id, Slot = slot, Name = name, Character = character, Position = position });
         }
     }
 
@@ -146,6 +152,13 @@ public sealed class Match
         if (Finished) return;
         Tick++;
         Train = TrainAtTick();
+        if (ice != null)
+        {
+            int before = ice.State.BrokenMask;
+            ice.Advance(Tick);
+            if (before != ice.State.BrokenMask)
+                items.RemoveAll(item => ice.IsWater(new Vector2(item.X, item.Y)));
+        }
         if (SafeRadius > 0 && Tick % (10 * TicksPerSecond) == 0)
             items.RemoveAll(item => !InsideSafeArea(new Vector2(item.X, item.Y)));
         if (Tick % (10 * TicksPerSecond) == 0 && Tick < EndTick && items.Count < 2)
@@ -165,6 +178,13 @@ public sealed class Match
                 float speed = Tick <= p.SpeedUntil ? 5f : 4f;
                 if (p.Character == "rabbit") speed *= 1.1f;
                 p.Position = Move(p.Position, Vector2.Normalize(p.Move) * (speed / TicksPerSecond));
+            }
+            if (ice != null && ice.IsWater(p.Position))
+            {
+                HitsThisTick.Add(new HitEvent { Id = p.Id, X = p.Position.X, Y = p.Position.Y, Damage = p.Hp, Knockout = true });
+                p.Hp = 0;
+                p.OutTick = Tick;
+                continue;
             }
             if (p.Character == "turtle")
             {
@@ -219,6 +239,7 @@ public sealed class Match
     internal bool TryPlaceItem(string kind, Vector2 position)
     {
         if (items.Count >= 2 || !ItemKinds.Contains(kind) || !InsideSafeArea(position)) return false;
+        if (ice != null && !ice.CanSpawn(position)) return false;
         if (MapId == Railway.Id && Math.Abs(position.Y) <= TrainHalfHeight + PlayerRadius) return false;
         if (Math.Abs(position.X) > HalfWidth - .4f || Math.Abs(position.Y) > HalfHeight - .4f) return false;
         if (Obstacles.Any(box => Math.Abs(position.X - box.X) < box.Size / 2 + .5f

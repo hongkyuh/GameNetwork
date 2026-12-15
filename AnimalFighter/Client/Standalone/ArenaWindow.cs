@@ -44,6 +44,9 @@ sealed class ArenaWindow : Form
     readonly Bitmap warningLane = PixelImage(RailwayArt.WarningLane());
     readonly Bitmap[] cars = Enumerable.Range(0, RailwayArt.CarKinds).Select(i => PixelImage(RailwayArt.Car(i))).ToArray();
     readonly Bitmap grassland = PixelImage(FieldArt.Grassland());
+    readonly Bitmap water = PixelImage(IceArt.Water());
+    readonly Bitmap[] tiles = Enumerable.Range(0, 5).Select(i => PixelImage(IceArt.Tile(i))).ToArray();
+    IceView ice;
     readonly Dictionary<int, Bitmap> storms = FieldArt.Radii.ToDictionary(r => r, r => PixelImage(FieldArt.StormRing(r)));
     string mapId;
     TrainView train;
@@ -399,6 +402,7 @@ sealed class ArenaWindow : Form
                 feedback.SetSudden(sudden, seconds);
                 safeRadius = state.SafeRadius;
                 train = state.Train;
+                ice = state.Ice;
                 fighters = state.Players ?? Array.Empty<Player>();
                 bullets = state.Bullets ?? Array.Empty<Bullet>();
                 items = state.Items ?? Array.Empty<Pickup>();
@@ -454,6 +458,7 @@ sealed class ArenaWindow : Form
                 matchId = p.MatchId;
                 mapId = p.MapId;
                 train = null;
+                ice = p.Ice;
                 view = View.Game;
                 remaining = 120;
                 tick = -1;
@@ -498,6 +503,7 @@ sealed class ArenaWindow : Form
                 if (view != View.Game || showResultAt > 0 || p.MatchId != matchId)
                     return;
                 scores = p.Results ?? Array.Empty<Score>();
+                ice = p.Ice;
                 outcome = p.Outcome;
                 held.Clear();
                 double ended = Now;
@@ -737,7 +743,7 @@ sealed class ArenaWindow : Form
                 float x = 60 + 426 * (i % 2), y = 83 + 208 * (i / 2);
                 Fill(g, new RectangleF(x, y, 412, 146), Pine);
                 var preview = new RectangleF(x + 12, y + 10, 210, 126);
-                DrawField(g, preview, map.Obstacles, map.Id);
+                DrawField(g, preview, map.Obstacles, map.Id, IceArt.Preview);
                 if (map.Id == RailwayArt.MapId) DrawTrain(g, preview, RailwayArt.Preview);
                 if (map.Id == FieldArt.Storm) Sprite(g, storms[4], preview);
                 var info = map.Description;
@@ -785,8 +791,21 @@ sealed class ArenaWindow : Form
     static PointF Point(float x, float y) => Point(Field, x, y);
     static PointF Point(RectangleF field, float x, float y) => new(field.X + (x + 10) * field.Width / 20, field.Y + (6 - y) * field.Height / 12);
 
-    void DrawField(Graphics g, RectangleF field, Obstacle[] boxes, string fieldId)
+    void DrawField(Graphics g, RectangleF field, Obstacle[] boxes, string fieldId, IceView floor)
     {
+        if (fieldId == IceArt.MapId && floor != null)
+        {
+            Sprite(g, water, field);
+            float width = field.Width / 5, height = field.Height / 3;
+            bool flash = floor != IceArt.Preview && (int)(Now * 5) % 2 == 0;
+            for (int i = 0; i < 15; i++)
+            {
+                if (floor.IsWater(i)) continue;
+                var tile = new RectangleF(field.X + i % 5 * width, field.Y + i / 5 * height, width, height);
+                Sprite(g, tiles[floor.Tile(i, flash)], tile);
+            }
+            return;
+        }
         Sprite(g, fieldId == RailwayArt.MapId ? yard : fieldId == FieldArt.Storm ? grassland : terrain, field);
         foreach (var obstacle in boxes)
         {
@@ -832,7 +851,12 @@ sealed class ArenaWindow : Form
         }
         Fill(g, new RectangleF(Field.X - 3, Field.Y - 3, Field.Width + 6, Field.Height + 6), Ink);
         var player = Array.Find(fighters, p => p.Id == id);
-        DrawField(g, Field, obstacles, mapId);
+        DrawField(g, Field, obstacles, mapId, ice);
+        if (mapId == IceArt.MapId && ice != null)
+        {
+            Fill(g, new RectangleF(320, 17, 320, 46), ice.Warning > 0 ? Color.FromArgb(185, 51, 31) : Color.FromArgb(32, 87, 118));
+            Caption(g, ice.Label(remaining), 320, 17, 320, 46, 20, Color.White, true, true);
+        }
         if (mapId == RailwayArt.MapId && train?.Visible == true)
         {
             DrawTrain(g, Field, train);
@@ -1052,6 +1076,8 @@ sealed class ArenaWindow : Form
             terrain.Dispose();
             yard.Dispose();
             grassland.Dispose();
+            water.Dispose();
+            foreach (var tile in tiles) tile.Dispose();
             foreach (var storm in storms.Values) storm.Dispose();
             warningLane.Dispose();
             foreach (var car in cars) car.Dispose();

@@ -12,6 +12,7 @@
     <Compile Include="../Assets/Scripts/PlayerTags.cs" Link="PlayerTags.cs" />
     <Compile Include="../Assets/Scripts/RailwayArt.cs" Link="RailwayArt.cs" />
     <Compile Include="../Assets/Scripts/FieldArt.cs" Link="FieldArt.cs" />
+    <Compile Include="../Assets/Scripts/IceArt.cs" Link="IceArt.cs" />
     <Compile Include="../Assets/Scripts/ArenaTiles.cs" Link="ArenaTiles.cs" />
     <Compile Include="../Assets/Scripts/CombatFeedback.cs" Link="CombatFeedback.cs" />
     <Compile Include="../Assets/Scripts/CharacterArt.cs" Link="CharacterArt.cs" />
