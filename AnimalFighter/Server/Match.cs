@@ -55,7 +55,12 @@ public sealed class Match
         new(-3.5f, -1.5f, 1.4f), new(3.5f, -1.5f, 1.4f),
         new(-3.5f, 1.5f, 1.4f), new(3.5f, 1.5f, 1.4f)
     });
-    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain };
+    public static readonly MapInfo Railway = new("train", "폭주 열차", new Obstacle[]
+    {
+        new(-3.5f, -3.2f, 1.4f), new(3.5f, -3.2f, 1.4f),
+        new(-3.5f, 3.2f, 1.4f), new(3.5f, 3.2f, 1.4f)
+    });
+    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain, Railway };
     public static MapInfo? FindMap(string id) => AvailableMaps.FirstOrDefault(map => map.Id == id);
     public IReadOnlyList<Obstacle> Obstacles { get; }
     public string MatchId { get; }
@@ -63,6 +68,8 @@ public sealed class Match
     public int Tick { get; private set; }
     public int Remaining => (EndTick - Tick + TicksPerSecond - 1) / TicksPerSecond;
     public bool Sudden => Tick >= SuddenTick;
+    private const float TrainHalfHeight = .8f;
+    public TrainView? Train { get; private set; }
     public float SafeRadius => MapId == "zone" && Sudden
         ? Math.Max(2, 12 - 2 * ((Tick - SuddenTick) / (10 * TicksPerSecond))) : -1;
     public string Outcome { get; private set; } = "";
@@ -107,7 +114,8 @@ public sealed class Match
         {
             var (id, name, character, slot) = roster[i];
             if (!IsCharacter(character)) throw new ArgumentException("등록되지 않은 캐릭터입니다.", nameof(roster));
-            fighters.Add(id, new Fighter { Id = id, Slot = slot, Name = name, Character = character, Position = Starts[i] });
+            int spawn = map == Railway && roster.Count == 2 && i == 1 ? 3 : i;
+            fighters.Add(id, new Fighter { Id = id, Slot = slot, Name = name, Character = character, Position = Starts[spawn] });
         }
     }
 
@@ -132,6 +140,7 @@ public sealed class Match
         PickupsThisTick.Clear();
         if (Finished) return;
         Tick++;
+        Train = TrainAtTick();
         if (Tick % (10 * TicksPerSecond) == 0 && Tick < EndTick && items.Count < 2)
             SpawnItem();
         foreach (var p in fighters.Values)
@@ -201,6 +210,7 @@ public sealed class Match
     internal bool TryPlaceItem(string kind, Vector2 position)
     {
         if (items.Count >= 2 || !ItemKinds.Contains(kind)) return false;
+        if (MapId == Railway.Id && Math.Abs(position.Y) <= TrainHalfHeight + PlayerRadius) return false;
         if (Math.Abs(position.X) > HalfWidth - .4f || Math.Abs(position.Y) > HalfHeight - .4f) return false;
         if (Obstacles.Any(box => Math.Abs(position.X - box.X) < box.Size / 2 + .5f
                              && Math.Abs(position.Y - box.Y) < box.Size / 2 + .5f)) return false;
@@ -334,6 +344,34 @@ public sealed class Match
         }
     }
 
+    private TrainView? TrainAtTick()
+    {
+        const int interval = 20 * TicksPerSecond;
+        const int duration = 10 * TicksPerSecond;
+        const int warning = 3 * TicksPerSecond;
+        const float length = 80f;
+        if (MapId != Railway.Id || Tick >= EndTick) return null;
+        int phase = Tick % interval;
+        if (Tick >= interval && phase < duration)
+        {
+            float front = -HalfWidth + (2 * HalfWidth + length) * phase / duration;
+            return new TrainView(0, front, front - length, TrainHalfHeight);
+        }
+
+        // 경기 종료 시각에 출발하는 열차는 예고하지 않는다.
+        int until = interval - phase;
+        if (until > warning || Tick + until >= EndTick) return null;
+        return new TrainView((until + TicksPerSecond - 1) / TicksPerSecond, 0, 0, TrainHalfHeight);
+    }
+
+    private bool TouchesTrain(Vector2 position)
+    {
+        if (Train is not { Warning: 0 } train) return false;
+        float x = Math.Clamp(position.X, train.Rear, train.Front);
+        float y = Math.Clamp(position.Y, -train.HalfHeight, train.HalfHeight);
+        return Vector2.DistanceSquared(position, new(x, y)) <= PlayerRadius * PlayerRadius;
+    }
+
     private void ApplyDamage()
     {
         float radius = SafeRadius;
@@ -347,7 +385,9 @@ public sealed class Match
                 damage -= 10;
                 p.RestTicks = 0;
             }
-            bool killedByShot = damage >= p.Hp;
+            bool struckByTrain = TouchesTrain(p.Position);
+            if (struckByTrain) damage = p.Hp;
+            bool killedByShot = !struckByTrain && damage >= p.Hp;
             if (radius >= 0 && Tick % TicksPerSecond == 0 && p.Position.LengthSquared() > radius * radius)
                 damage += 5;
             if (damage == 0) continue;

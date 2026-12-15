@@ -65,8 +65,8 @@ Check(reach.Players[0].SpeedTicks == buffDuration && reach.Players[1].RapidTicks
     && reach.Items.Count == 1, "같은 거리에서 너구리만 1.4칸 이내의 아이템을 획득");
 
 var cover = new Match("cover", players);
-Check(Match.AvailableMaps.Count == 1 && Match.FindMap("plain") == Match.Plain && Match.FindMap("zone") == null,
-    "대기실에서 선택할 수 있는 맵은 기본맵 하나");
+Check(Match.FindMap("plain") == Match.Plain && Match.FindMap("train") == Match.Railway && Match.FindMap("zone") == null,
+    "방장이 기본맵과 폭주 열차를 선택 가능");
 Check(cover.MapId == Match.Plain.Id && cover.Obstacles.SequenceEqual(Match.Plain.Obstacles),
     "기본 경기의 장애물 배치가 대기실 미리보기와 일치");
 cover.Input(1, 1, 0, 1, false);
@@ -205,6 +205,77 @@ Check(hp.HitsThisTick.Count == 0, "새 피해가 없는 틱에는 이전 피격�
 Advance(hp, 2 * minute - hp.Tick);
 Check(hp.Tick == 2 * minute && hp.Outcome == "WIN" && hp.Results[0].Id == 1
     && hp.Results[0].Hp == 100 && hp.Results[1].Hp == 80, "제한 시간에 체력이 다르면 HP가 높은 플레이어 승리");
+
+CheckRailway();
+
+void CheckRailway()
+{
+    const int second = Match.TicksPerSecond;
+    var clock = new Match("schedule", players, "train");
+    Check(clock.Players[0].Y * clock.Players[1].Y < 0 && !clock.TryPlaceItem("speed", new(0, 0)),
+        "열차 맵 2인전은 선로 양쪽에서 시작하고 선로 위에는 아이템이 나오지 않음");
+    int passes = 0, activeTicks = 0, warningTicks = 0;
+    while (!clock.Finished)
+    {
+        clock.Step();
+        if (clock.Train is { Warning: > 0 } warning)
+        {
+            warningTicks++;
+            if (warning.Warning != 20 - (clock.Tick / second) % 20 || clock.Tick >= 117 * second)
+                throw new InvalidOperationException("열차 경고 시각");
+        }
+        if (clock.Train is { Warning: 0 } train)
+        {
+            if (train.Front == -10) passes++;
+            if (clock.Tick < 20 * second || clock.Tick % (20 * second) >= 10 * second)
+                throw new InvalidOperationException("열차 통과 시각");
+            activeTicks++;
+        }
+    }
+    Check(passes == 5 && activeTicks == 5 * 10 * second && warningTicks == 5 * 3 * second,
+        "20초부터 20초 간격으로 3초 예고 후 10초간 통과, 종료 직전 예고 없음");
+
+    var guard = new Match("train-hit", new[] { (1, "거북", "turtle"), (2, "여우", "fox") }, "train");
+    guard.Input(1, 1, 0, 1, false);
+    Advance(guard, 22);
+    guard.Input(1, 2, 0, 0, false);
+    Advance(guard, 17 * second - guard.Tick);
+    Check(guard.Train?.Warning == 3 && guard.Players[0].Guarded, "열차 경고 중에는 선로 위에서도 생존");
+    Advance(guard, 3 * second + 10);
+    Check(!guard.Finished && guard.Train?.Front < -6.45f, "기관차가 닿기 전까지 생존");
+    guard.Step();
+    Check(guard.Finished && guard.HitsThisTick.Single().Knockout && guard.HitsThisTick[0].Damage == 100 &&
+        guard.Results[0].Id == 2 && guard.Results[0].Kills == 0 && !guard.Results[1].Left,
+        "열차에 닿으면 등껍질 방어 중에도 즉시 탈락하며 킬을 주지 않음");
+
+    var four = new[] { (1, "가"), (2, "나"), (3, "다"), (4, "라") };
+    var cross = new Match("cross", four, "train");
+    cross.TryPlaceItem("speed", new(8, 5));
+    cross.TryPlaceItem("rapid", new(8, -5));
+    Advance(cross, 24 * second);
+    cross.Input(1, 1, 0, 0, true);
+    cross.Step();
+    cross.Input(1, 2, 0, 0, false);
+    Advance(cross, 16);
+    Check(cross.Train is { Front: > 10, Rear: < -10 } && cross.Players.Single(p => p.Id == 3).Hp == 80,
+        "열차가 선로 전체를 덮고 있어도 건너편 캐릭터에게 총알이 도달");
+    cross.Disconnect(2);
+    cross.Disconnect(4);
+    cross.Input(1, 3, 0, 1, false);
+    cross.Input(3, 1, 0, -1, false);
+    Advance(cross, 14);
+    Check(cross.Outcome == "DRAW" && cross.HitsThisTick.Count == 2 && cross.Results.All(p => p.Kills == 0),
+        "마지막 두 명이 같은 틱에 열차에 닿으면 무승부");
+
+    var rear = new Match("train-rear", players, "train");
+    rear.TryPlaceItem("speed", new(8, 5));
+    rear.TryPlaceItem("rapid", new(8, -5));
+    Advance(rear, 29 * second);
+    rear.Input(1, 1, 0, 1, false);
+    Advance(rear, 22);
+    Check(rear.Train is { Rear: > 0 } && rear.Players[0].Alive && Math.Abs(rear.Players[0].Y) < .3f,
+        "마지막 객차가 지나간 구간은 바로 통행 가능");
+}
 
 Match Collect(string kind)
 {

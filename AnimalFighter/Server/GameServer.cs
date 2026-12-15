@@ -300,7 +300,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
                     var data = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         Type = "state", game.MatchId, game.MapId, game.Tick, game.Remaining, game.Sudden,
-                        game.SafeRadius, game.Players, game.Bullets, game.Items
+                        game.SafeRadius, game.Train, game.Players, game.Bullets, game.Items
                     }, PacketHelper.Json);
                     foreach (var peer in room.Members)
                         if (peer.Endpoint != null) snapshots.Add((data, peer.Endpoint));
