@@ -19,7 +19,7 @@ namespace AnimalFighter.Client
             for (int x = 0; x < w; x++)
             {
                 int c = pixels[x, y];
-                if (c != 0) colors[(h - y - 1) * w + x] = new Color32((byte)(c >> 16), (byte)(c >> 8), (byte)c, FieldArt.Alpha(c));
+                if (c != 0) colors[(h - y - 1) * w + x] = Tint(c);
             }
             texture.SetPixels32(colors);
             texture.filterMode = FilterMode.Point;

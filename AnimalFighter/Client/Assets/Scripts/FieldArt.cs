@@ -5,16 +5,16 @@ namespace AnimalFighter.Client
     static class FieldArt
     {
         public const string Storm = "zone";
-        public static readonly int[] Radii = { 12, 10, 8, 6, 4, 2 };
 
-        // 기존 RGB 타일은 불투명하고, 자기장만 상위 8비트로 투명도를 지정한다.
-        public static byte Alpha(int color) => (byte)((color >> 24) == 0 ? 255 : color >> 24);
+        public static bool Outside(Player player, float radius) =>
+            player?.Alive == true && (radius == 0 || player.X * player.X + player.Y * player.Y > radius * radius);
 
         public static string StormLabel(float radius, int remaining, bool outside)
         {
+            if (radius == 0) return "안전 구역 없음   초당 체력 5 감소";
             if (outside) return "자기장 밖   초당 체력 5 감소";
-            if (radius <= 2) return "최종 안전 구역   반경 2칸";
-            return $"안전 반경 {radius:0}칸   {(remaining - 1) % 10 + 1}초 뒤 축소";
+            double shown = Math.Ceiling(radius * 10) / 10;
+            return $"안전 반경 {shown:0.0}칸   {remaining - 5}초 뒤 소멸";
         }
 
         public static int[,] Grassland()
@@ -45,38 +45,64 @@ namespace AnimalFighter.Client
             return art;
         }
 
-        public static int[,] StormRing(int radius)
+    }
+
+    sealed class StormLayer
+    {
+        public const int Width = 400, Height = 240;
+        const int Opaque = 255 << 24;
+        public readonly int[] Pixels = new int[Width * Height];
+        readonly float[] distance = new float[Width * Height];
+        readonly int[] fog = new int[Width * Height];
+        float previous = -1;
+
+        public StormLayer()
         {
-            var art = new int[400, 240];
+            // 번개와 안개 무늬는 고정하고, 원의 중심에서 각 픽셀까지 거리는 한 번만 계산한다.
             var random = new Random(114);
-            for (int y = 0; y < 240; y++)
-            for (int x = 0; x < 400; x++)
+            for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
             {
-                double dx = x - 199.5, dy = y - 119.5;
-                double d = Math.Sqrt(dx * dx + dy * dy) - radius * 20;
-                if (d < 0)
-                {
-                    // 다음 안전 구역 경계는 점선으로 미리 표시한다.
-                    if (radius > 2 && Math.Abs(d + 40) < .9 && Math.Cos(32 * Math.Atan2(dy, dx)) > .15)
-                        art[x, y] = 0xF5E1FF;
-                    continue;
-                }
-                int alpha = Math.Min(180, 120 + (int)d);
-                art[x, y] = d < 2 ? 0xF5E9FF : d < 6 ? 0xB695FF : d < 10 ? 0x8458BC :
-                    random.Next(220) == 0 ? 0xC59DF9 : (alpha << 24) | 0x481A89;
+                float dx = x + .5f - Width / 2, dy = y + .5f - Height / 2;
+                int index = y * Width + x;
+                distance[index] = (float)Math.Sqrt(dx * dx + dy * dy);
+                fog[index] = random.Next(220) == 0 ? Opaque | 0xC59DF9 : (166 << 24) | 0x481A89;
             }
             foreach (var p in new[] { (19, 38), (365, 176), (32, 184), (370, 30), (110, 20), (295, 195) })
             {
-                int dx = p.Item1 - 200, dy = p.Item2 - 120;
-                if (dx * dx + dy * dy < (radius * 20 + 30) * (radius * 20 + 30)) continue;
                 for (int j = 0; j < 23; j++)
                 {
                     int x = p.Item1 + (j > 10 ? 7 : 0) - j / 2;
-                    for (int i = -2; i <= 2; i++) art[x + i, p.Item2 + j] = Math.Abs(i) == 2 ? 0x986BEC : 0xF7E7FF;
+                    for (int i = -2; i <= 2; i++)
+                        fog[(p.Item2 + j) * Width + x + i] = Opaque | (Math.Abs(i) == 2 ? 0x986BEC : 0xF7E7FF);
                 }
-                for (int i = -5; i <= 3; i++) art[p.Item1 + i, p.Item2 + 10] = 0xF7E7FF;
+                for (int i = -5; i <= 3; i++) fog[(p.Item2 + 10) * Width + p.Item1 + i] = Opaque | 0xF7E7FF;
             }
-            return art;
+        }
+
+        public bool Update(float radius)
+        {
+            if (radius == previous) return false;
+            previous = radius;
+            if (radius <= 0)
+            {
+                Array.Copy(fog, Pixels, fog.Length);
+                return true;
+            }
+
+            float r = radius * (Width / 20f);
+            float rim = Math.Min(10f, r);
+            for (int i = 0; i < Pixels.Length; i++)
+            {
+                float d = distance[i] - r;
+                if (d >= rim) Pixels[i] = fog[i];
+                else if (d <= -.5f) Pixels[i] = 0;
+                else if (d < .5f) Pixels[i] = (int)((d + .5f) * 255) << 24 | 0xF5E9FF;
+                else if (d < rim * .2f) Pixels[i] = Opaque | 0xF5E9FF;
+                else if (d < rim * .6f) Pixels[i] = Opaque | 0xB695FF;
+                else Pixels[i] = Opaque | 0x8458BC;
+            }
+            return true;
         }
     }
 }

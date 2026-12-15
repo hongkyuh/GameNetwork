@@ -317,7 +317,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
     private void Finish(Room room, Match game)
     {
         completed.Writer.TryWrite(game);
-        Broadcast(room, new { Type = "end", game.MatchId, game.Outcome, game.Results, game.Ice });
+        Broadcast(room, new { Type = "end", game.MatchId, game.Outcome, game.Results, game.Ice, game.SafeRadius, game.Remaining });
         Console.WriteLine($"[종료] 방 {room.Id}, {game.MatchId}, {game.Outcome}");
         room.Game = null;
         foreach (var peer in room.Members) peer.Ready = false;

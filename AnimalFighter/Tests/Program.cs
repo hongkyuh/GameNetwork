@@ -293,13 +293,13 @@ void CheckStorm()
     Check(storm.SafeRadius < 0 && storm.Players.All(p => p.Hp == 100), "일반전에는 자기장 피해 없음");
     storm.Step();
     Check(storm.SafeRadius == 12 && storm.Sudden, "서든데스 시작 시 안전 반경 12칸");
-    Advance(storm, 10 * second);
-    Check(storm.SafeRadius == 10 && storm.Items.Count == 2, "10초마다 안전 반경 2칸 감소");
-    Advance(storm, 10 * second);
-    Check(storm.SafeRadius == 8 && storm.Items.All(p => p.X * p.X + p.Y * p.Y <= 7.6f * 7.6f)
-        && !storm.TryPlaceItem("speed", new(-8, 4)), "안전 구역 안에만 아이템 유지");
-    Advance(storm, 10 * second);
-    Check(storm.SafeRadius == 6 && storm.Players.All(p => p.Hp == 95) && storm.Players[0].Guarded,
+    Advance(storm, 12 * second);
+    Check(storm.Items.Count == 2 && storm.SafeRadius > 9.35f, "경계가 닿기 전까지 아이템 유지");
+    Advance(storm, 6);
+    Check(storm.Items.Count == 0 && !storm.TryPlaceItem("speed", new(-8, 4)),
+        "움직이는 자기장이 아이템에 닿으면 즉시 제거하고 구역 밖 재생성 차단");
+    Advance(storm, 85 * second - storm.Tick);
+    Check(storm.Players.All(p => p.Hp == 95) && storm.Players[0].Guarded,
         "자기장 밖에서는 등껍질 방어와 관계없이 체력 5 감소");
     Advance(storm, second - 1);
     Check(storm.Players.All(p => p.Hp == 95), "같은 초에 자기장 피해가 반복되지 않음");
@@ -314,12 +314,27 @@ void CheckStorm()
     inside.TryPlaceItem("rapid", new(8, 4));
     inside.Input(1, 1, 1, 0, false);
     inside.Input(2, 1, -1, 0, false);
-    Advance(inside, 40);
+    Advance(inside, 45);
     foreach (int id in new[] { 1, 2 }) inside.Input(id, 2, 0, 1, false);
     Advance(inside, 22);
     foreach (int id in new[] { 1, 2 }) inside.Input(id, 3, 0, 0, false);
-    Advance(inside, 120 * second - inside.Tick);
-    Check(inside.SafeRadius == 2 && inside.Results.All(p => p.Hp == 100), "마지막 안전 반경은 2칸이며 안쪽은 피해 없음");
+    Advance(inside, 60 * second - inside.Tick);
+    for (int i = 1; i < 55 * second; i++)
+    {
+        float before = inside.SafeRadius;
+        inside.Step();
+        if (Math.Abs((before - inside.SafeRadius) - 12f / (55 * second)) > .00001f)
+            throw new InvalidOperationException($"자기장 축소 속도 오류 {inside.Tick}");
+    }
+    Check(inside.SafeRadius > 0 && inside.Remaining == 6 && inside.Players.All(p => p.Hp == 100),
+        "남은 5초 직전까지 55초 동안 매 틱 같은 속도로 축소");
+    inside.Step();
+    Check(inside.SafeRadius == 0 && inside.Remaining == 5 && inside.InStorm(System.Numerics.Vector2.Zero)
+        && inside.Players.All(p => p.Hp == 95), "남은 5초에는 정중앙까지 위험 구역으로 전환");
+    Check(inside.Items.Count == 0 && !inside.TryPlaceItem("heal", new(0, 0)), "안전 구역 소멸 후 아이템 없음");
+    Advance(inside, 5 * second);
+    Check(inside.SafeRadius == 0 && inside.Finished && inside.Results.All(p => p.Hp == 75),
+        "마지막 5초 동안 전원에게 총 25 피해, 종료 시 중복 피해 없음");
 }
 
 void CheckRailway()

@@ -43,7 +43,9 @@ namespace AnimalFighter.Client
         Texture2D water;
         readonly Texture2D[] tiles = new Texture2D[5];
         IceView ice;
-        readonly Dictionary<int, Texture2D> storms = new Dictionary<int, Texture2D>();
+        readonly StormLayer storm = new StormLayer();
+        readonly Color32[] stormColors = new Color32[StormLayer.Width * StormLayer.Height];
+        Texture2D stormImage;
         string mapId;
         TrainView train;
         readonly Texture2D[] scarves = new Texture2D[4];
@@ -90,7 +92,8 @@ namespace AnimalFighter.Client
             grassland = PixelImage(FieldArt.Grassland());
             water = PixelImage(IceArt.Water());
             for (int i = 0; i < tiles.Length; i++) tiles[i] = PixelImage(IceArt.Tile(i));
-            foreach (int r in FieldArt.Radii) storms.Add(r, PixelImage(FieldArt.StormRing(r)));
+            stormImage = new Texture2D(StormLayer.Width, StormLayer.Height, TextureFormat.RGBA32, false);
+            stormImage.filterMode = FilterMode.Point;
             yard = PixelImage(RailwayArt.Yard());
             warningLane = PixelImage(RailwayArt.WarningLane());
             for (int i = 0; i < cars.Length; i++)
@@ -280,6 +283,8 @@ namespace AnimalFighter.Client
                         return;
                     scores = packet.Results ?? Array.Empty<Score>();
                     ice = packet.Ice;
+                    safeRadius = packet.SafeRadius;
+                    remaining = packet.Remaining;
                     outcome = packet.Outcome;
                     if (lastKnockout >= 0 && Time.unscaledTime < lastKnockout + .30f)
                     {
@@ -317,7 +322,7 @@ namespace AnimalFighter.Client
             Destroy(grassland);
             Destroy(water);
             foreach (var tile in tiles) Destroy(tile);
-            foreach (var storm in storms.Values) Destroy(storm);
+            Destroy(stormImage);
             Destroy(warningLane);
             foreach (var car in cars) Destroy(car);
             Destroy(crate);
@@ -458,7 +463,7 @@ namespace AnimalFighter.Client
                 var preview = new Rect(x + 10, y + 10, 180, 108);
                 DrawField(preview, option.Obstacles, option.Id, IceArt.Preview);
                 if (option.Id == RailwayArt.MapId) DrawTrain(preview, RailwayArt.Preview);
-                if (option.Id == FieldArt.Storm) GUI.DrawTexture(preview, storms[4]);
+                if (option.Id == FieldArt.Storm) DrawStorm(preview, 4);
                 var info = option.Description;
                 Text(new Rect(x + 205, y + 6, 205, 31), option.Name, 21, Cream, true);
                 Text(new Rect(x + 205, y + 40, 205, 24), info.Rule, 16, Fog);
@@ -568,6 +573,23 @@ namespace AnimalFighter.Client
             GUI.EndGroup();
         }
 
+        void DrawStorm(Rect area, float radius)
+        {
+            if (storm.Update(radius))
+            {
+                for (int y = 0; y < StormLayer.Height; y++)
+                for (int x = 0; x < StormLayer.Width; x++)
+                {
+                    int c = storm.Pixels[y * StormLayer.Width + x];
+                    int index = (StormLayer.Height - y - 1) * StormLayer.Width + x;
+                    stormColors[index] = new Color32((byte)(c >> 16), (byte)(c >> 8), (byte)c, (byte)(c >> 24));
+                }
+                stormImage.SetPixels32(stormColors);
+                stormImage.Apply(false, false);
+            }
+            GUI.DrawTexture(area, stormImage);
+        }
+
         void DrawMatch()
         {
             float now = Time.unscaledTime;
@@ -595,10 +617,10 @@ namespace AnimalFighter.Client
                 Text(statusBar, incoming ? $"열차 진입 {train.Warning}초 전" : "열차 통과 중",
                     22, incoming ? Color.white : Honey, true, TextAnchor.MiddleCenter);
             }
-            if (mapId == FieldArt.Storm && storms.TryGetValue((int)safeRadius, out var ring))
+            if (mapId == FieldArt.Storm && safeRadius >= 0)
             {
-                GUI.DrawTexture(field, ring);
-                bool outside = mine?.Alive == true && mine.X * mine.X + mine.Y * mine.Y > safeRadius * safeRadius;
+                DrawStorm(field, safeRadius);
+                bool outside = FieldArt.Outside(mine, safeRadius);
                 var bar = new Rect(310, 17, 340, 46);
                 Box(bar, outside ? Tint(0x9C3958) : Tint(0x4E3A76));
                 Text(bar, FieldArt.StormLabel(safeRadius, remaining, outside), 20, Color.white, true, TextAnchor.MiddleCenter);

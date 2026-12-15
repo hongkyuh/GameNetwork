@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Media;
+using System.Runtime.InteropServices;
 
 namespace AnimalFighter.Client;
 
@@ -47,7 +49,8 @@ sealed class ArenaWindow : Form
     readonly Bitmap water = PixelImage(IceArt.Water());
     readonly Bitmap[] tiles = Enumerable.Range(0, 5).Select(i => PixelImage(IceArt.Tile(i))).ToArray();
     IceView ice;
-    readonly Dictionary<int, Bitmap> storms = FieldArt.Radii.ToDictionary(r => r, r => PixelImage(FieldArt.StormRing(r)));
+    readonly StormLayer storm = new();
+    readonly Bitmap stormImage = new(StormLayer.Width, StormLayer.Height, PixelFormat.Format32bppArgb);
     string mapId;
     TrainView train;
     readonly Bitmap crate = CreateTile(ArenaTiles.Crate);
@@ -504,6 +507,8 @@ sealed class ArenaWindow : Form
                     return;
                 scores = p.Results ?? Array.Empty<Score>();
                 ice = p.Ice;
+                safeRadius = p.SafeRadius;
+                remaining = p.Remaining;
                 outcome = p.Outcome;
                 held.Clear();
                 double ended = Now;
@@ -597,7 +602,7 @@ sealed class ArenaWindow : Form
         for (int x = 0; x < image.Width; x++)
         {
             int color = pixels[x, y];
-            if (color != 0) image.SetPixel(x, y, Color.FromArgb(FieldArt.Alpha(color), TileColor(color)));
+            if (color != 0) image.SetPixel(x, y, TileColor(color));
         }
         return image;
     }
@@ -745,7 +750,7 @@ sealed class ArenaWindow : Form
                 var preview = new RectangleF(x + 12, y + 10, 210, 126);
                 DrawField(g, preview, map.Obstacles, map.Id, IceArt.Preview);
                 if (map.Id == RailwayArt.MapId) DrawTrain(g, preview, RailwayArt.Preview);
-                if (map.Id == FieldArt.Storm) Sprite(g, storms[4], preview);
+                if (map.Id == FieldArt.Storm) DrawStorm(g, preview, 4);
                 var info = map.Description;
                 Caption(g, map.Name, x + 235, y + 8, 174, 37, 23, Cream, true);
                 Caption(g, info.Rule, x + 235, y + 51, 174, 26, 16, Fog);
@@ -835,6 +840,18 @@ sealed class ArenaWindow : Form
         g.Restore(state);
     }
 
+    void DrawStorm(Graphics g, RectangleF area, float radius)
+    {
+        if (storm.Update(radius))
+        {
+            var bounds = new Rectangle(0, 0, stormImage.Width, stormImage.Height);
+            var data = stormImage.LockBits(bounds, ImageLockMode.WriteOnly, stormImage.PixelFormat);
+            try { Marshal.Copy(storm.Pixels, 0, data.Scan0, storm.Pixels.Length); }
+            finally { stormImage.UnlockBits(data); }
+        }
+        Sprite(g, stormImage, area);
+    }
+
     void DrawGame(Graphics g)
     {
         double now = Now;
@@ -864,10 +881,10 @@ sealed class ArenaWindow : Form
             Fill(g, new RectangleF(354, 17, 252, 46), warning ? Color.FromArgb(177, 41, 31) : Pine);
             Caption(g, warning ? $"열차 진입 {train.Warning}초 전" : "열차 통과 중", 354, 17, 252, 46, 22, warning ? Color.White : Gold, true, true);
         }
-        if (mapId == FieldArt.Storm && storms.TryGetValue((int)safeRadius, out var ring))
+        if (mapId == FieldArt.Storm && safeRadius >= 0)
         {
-            Sprite(g, ring, Field);
-            bool outside = player?.Alive == true && player.X * player.X + player.Y * player.Y > safeRadius * safeRadius;
+            DrawStorm(g, Field, safeRadius);
+            bool outside = FieldArt.Outside(player, safeRadius);
             Fill(g, new RectangleF(310, 17, 340, 46), outside ? Color.FromArgb(156, 57, 88) : Color.FromArgb(78, 58, 118));
             Caption(g, FieldArt.StormLabel(safeRadius, remaining, outside), 310, 17, 340, 46, 20, Color.White, true, true);
         }
@@ -1078,7 +1095,7 @@ sealed class ArenaWindow : Form
             grassland.Dispose();
             water.Dispose();
             foreach (var tile in tiles) tile.Dispose();
-            foreach (var storm in storms.Values) storm.Dispose();
+            stormImage.Dispose();
             warningLane.Dispose();
             foreach (var car in cars) car.Dispose();
             crate.Dispose();

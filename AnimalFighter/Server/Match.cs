@@ -10,6 +10,8 @@ public sealed class Match
     public const int TicksPerSecond = 30;
     private const int SuddenTick = 60 * TicksPerSecond;
     private const int EndTick = 120 * TicksPerSecond;
+    private const int StormClosedTick = EndTick - 5 * TicksPerSecond;
+    private const float ItemRadius = .4f;
     private const float HalfWidth = 10f, HalfHeight = 6f, PlayerRadius = 0.45f;
     private const float BulletRadius = 0.18f;
     private const int ShotDamage = 20;
@@ -78,8 +80,9 @@ public sealed class Match
     public bool Sudden => Tick >= SuddenTick;
     private const float TrainHalfHeight = .8f;
     public TrainView? Train { get; private set; }
+    // -1은 자기장 비활성, 0은 중앙까지 모두 잠긴 상태다.
     public float SafeRadius => MapId == Storm.Id && Sudden
-        ? Math.Max(2, 12 - 2 * ((Tick - SuddenTick) / (10 * TicksPerSecond))) : -1;
+        ? 12f * Math.Max(0, StormClosedTick - Tick) / (StormClosedTick - SuddenTick) : -1;
     public string Outcome { get; private set; } = "";
     public bool Finished => Outcome.Length != 0;
     public List<ResultView> Results { get; } = new();
@@ -159,8 +162,8 @@ public sealed class Match
             if (before != ice.State.BrokenMask)
                 items.RemoveAll(item => ice.IsWater(new Vector2(item.X, item.Y)));
         }
-        if (SafeRadius > 0 && Tick % (10 * TicksPerSecond) == 0)
-            items.RemoveAll(item => !InsideSafeArea(new Vector2(item.X, item.Y)));
+        if (SafeRadius >= 0 && items.Count > 0)
+            items.RemoveAll(item => !ItemFits(new Vector2(item.X, item.Y)));
         if (Tick % (10 * TicksPerSecond) == 0 && Tick < EndTick && items.Count < 2)
             SpawnItem();
         foreach (var p in fighters.Values)
@@ -220,9 +223,10 @@ public sealed class Match
 
     private void SpawnItem()
     {
+        float limit = SafeRadius < 0 ? HalfWidth : SafeRadius - ItemRadius;
+        if (limit <= 0) return;
         var choices = ItemKinds.Where(kind => items.All(item => item.Kind != kind)).ToArray();
         string kind = choices[Random.Shared.Next(choices.Length)];
-        float limit = SafeRadius > 0 ? SafeRadius - .4f : HalfWidth;
         float rangeX = Math.Min(limit, HalfWidth - 1);
         float rangeY = Math.Min(limit, HalfHeight - 1);
         for (int attempt = 0; attempt < 32; attempt++)
@@ -233,15 +237,20 @@ public sealed class Match
         }
     }
 
-    private bool InsideSafeArea(Vector2 position) =>
-        SafeRadius < 0 || position.LengthSquared() <= (SafeRadius - .4f) * (SafeRadius - .4f);
+    private bool ItemFits(Vector2 position)
+    {
+        float radius = SafeRadius;
+        if (radius < 0) return true;
+        float limit = radius - ItemRadius;
+        return limit > 0 && position.LengthSquared() <= limit * limit;
+    }
 
     internal bool TryPlaceItem(string kind, Vector2 position)
     {
-        if (items.Count >= 2 || !ItemKinds.Contains(kind) || !InsideSafeArea(position)) return false;
+        if (items.Count >= 2 || !ItemKinds.Contains(kind) || !ItemFits(position)) return false;
         if (ice != null && !ice.CanSpawn(position)) return false;
         if (MapId == Railway.Id && Math.Abs(position.Y) <= TrainHalfHeight + PlayerRadius) return false;
-        if (Math.Abs(position.X) > HalfWidth - .4f || Math.Abs(position.Y) > HalfHeight - .4f) return false;
+        if (Math.Abs(position.X) > HalfWidth - ItemRadius || Math.Abs(position.Y) > HalfHeight - ItemRadius) return false;
         if (Obstacles.Any(box => Math.Abs(position.X - box.X) < box.Size / 2 + .5f
                              && Math.Abs(position.Y - box.Y) < box.Size / 2 + .5f)) return false;
         if (items.Any(item => Vector2.DistanceSquared(new(item.X, item.Y), position) < 1.44f)) return false;
@@ -402,9 +411,16 @@ public sealed class Match
         return Vector2.DistanceSquared(position, new(x, y)) <= PlayerRadius * PlayerRadius;
     }
 
-    private void ApplyDamage()
+    internal bool InStorm(Vector2 position)
     {
         float radius = SafeRadius;
+        return radius == 0 || (radius > 0 && position.LengthSquared() > radius * radius);
+    }
+
+    private void ApplyDamage()
+    {
+        // 남은 5초부터 1초까지 한 번씩만 적용하고 종료 시각에는 중복으로 깎지 않는다.
+        bool damageTick = Tick < EndTick && Tick % TicksPerSecond == 0;
         foreach (var p in fighters.Values)
         {
             if (!p.Alive) continue;
@@ -418,7 +434,7 @@ public sealed class Match
             bool struckByTrain = TouchesTrain(p.Position);
             if (struckByTrain) damage = p.Hp;
             bool killedByShot = !struckByTrain && damage >= p.Hp;
-            if (radius >= 0 && Tick % TicksPerSecond == 0 && p.Position.LengthSquared() > radius * radius)
+            if (damageTick && InStorm(p.Position))
                 damage += 5;
             if (damage == 0) continue;
             int lostHp = Math.Min(p.Hp, damage);
