@@ -50,6 +50,10 @@ Check(reach.Players[0].SpeedTicks == buffDuration && reach.Players[1].RapidTicks
     && reach.Items.Count == 1, "같은 거리에서 너구리만 1.4칸 이내의 아이템을 획득");
 
 var cover = new Match("cover", players);
+Check(Match.AvailableMaps.Count == 1 && Match.FindMap("plain") == Match.Plain && Match.FindMap("zone") == null,
+    "대기실에서 선택할 수 있는 맵은 기본맵 하나");
+Check(cover.MapId == Match.Plain.Id && cover.Obstacles.SequenceEqual(Match.Plain.Obstacles),
+    "기본 경기의 장애물 배치가 대기실 미리보기와 일치");
 cover.Input(1, 1, 0, 1, false);
 Advance(cover, 11);
 cover.Input(1, 2, 1, 0, true);

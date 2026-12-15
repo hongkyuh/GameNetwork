@@ -17,6 +17,7 @@ public sealed class BulletView
 }
 
 public sealed record Obstacle(float X, float Y, float Size);
+public sealed record MapInfo(string Id, string Name, IReadOnlyList<Obstacle> Obstacles);
 public sealed record Pickup(int Id, string Kind, float X, float Y);
 public sealed record PickupEvent(int Id, string Kind, float X, float Y, int Amount);
 

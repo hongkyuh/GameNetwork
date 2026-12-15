@@ -7,7 +7,7 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        const string usage = "AnimalFighter.Server [--players 2|3|4] [--map plain|zone] [--bind IPv4] [--tcp 7777] [--udp 7778] [--data 폴더]\n기본은 2~4명이며, --players를 지정하면 해당 인원으로 고정합니다.";
+        const string usage = "AnimalFighter.Server [--players 2|3|4] [--map plain] [--bind IPv4] [--tcp 7777] [--udp 7778] [--data 폴더]\n기본은 2~4명이며, --players를 지정하면 해당 인원으로 고정합니다.";
         if (args.Contains("--help"))
         {
             Console.WriteLine(usage);
@@ -17,7 +17,7 @@ internal static class Program
         {
             int minimumPlayers = 2, roomCapacity = 4, tcp = 7777, udp = 7778;
             IPAddress bind = IPAddress.Any;
-            string map = "plain", data = Path.Combine(AppContext.BaseDirectory, "data");
+            string data = Path.Combine(AppContext.BaseDirectory, "data");
             for (int i = 0; i < args.Length; i += 2)
             {
                 if (i + 1 >= args.Length) throw new ArgumentException(usage);
@@ -27,7 +27,7 @@ internal static class Program
                     case "--players" when value is "2" or "3" or "4":
                         minimumPlayers = roomCapacity = int.Parse(value);
                         break;
-                    case "--map" when value is "plain" or "zone": map = value; break;
+                    case "--map" when value == Match.Plain.Id: break;
                     case "--bind" when IPAddress.TryParse(value, out var address) && address.AddressFamily == AddressFamily.InterNetwork:
                         bind = address; break;
                     case "--tcp" when ValidPort(value, out var tcpPort): tcp = tcpPort; break;
@@ -39,7 +39,7 @@ internal static class Program
 
             using var stop = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
-            var server = new GameServer(minimumPlayers, roomCapacity, map, new ResultStore(data));
+            var server = new GameServer(minimumPlayers, roomCapacity, new ResultStore(data));
             await server.RunAsync(bind, tcp, udp, stop.Token);
             return 0;
         }

@@ -6,12 +6,15 @@ using System.Threading.Channels;
 
 namespace AnimalFighter;
 
-internal sealed class GameServer(int minimumPlayers, int roomCapacity, string map, ResultStore store)
+internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultStore store)
 {
     private sealed class Room(int id)
     {
         public int Id { get; } = id;
         public List<Client> Members { get; } = [];
+        public Client Host => Members[0];
+        public MapInfo? SelectedMap;
+        public MapInfo Map => SelectedMap ?? Match.Plain;
         public Match? Game;
     }
 
@@ -46,7 +49,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
         using var udp = new UdpClient(new IPEndPoint(bind, udpPort));
         var listener = new TcpListener(bind, tcpPort);
         listener.Start();
-        Console.WriteLine($"애니멀 파이터 | TCP {tcpPort}, UDP {udpPort} | 최소 {minimumPlayers}명, 정원 {roomCapacity}명 | {map}");
+        Console.WriteLine($"애니멀 파이터 | TCP {tcpPort}, UDP {udpPort} | 최소 {minimumPlayers}명, 정원 {roomCapacity}명");
         var saves = SaveResultsAsync();
         var loops = new[] { AcceptAsync(listener, running.Token), ReceiveInputsAsync(udp, running.Token), TickAsync(udp, running.Token) };
         try
@@ -144,11 +147,37 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
             peer.Name = name;
             peer.Room = room;
             room.Members.Add(peer);
-            peer.Send(PacketHelper.Frame(new { Type = "welcome", peer.Id, peer.Token }));
+            peer.Send(PacketHelper.Frame(new { Type = "welcome", peer.Id, peer.Token, Maps = Match.AvailableMaps }));
             RoomState(room);
             return;
         }
         if (peer.Room is not { Game: null } waiting) return;
+        if (packet.Type == "selectMap")
+        {
+            if (waiting.Host != peer)
+            {
+                Error(peer, "방장만 맵을 선택할 수 있습니다.");
+                return;
+            }
+            if (peer.Ready)
+            {
+                Error(peer, "준비를 취소한 뒤 맵을 선택하세요.");
+                return;
+            }
+            var selected = Match.FindMap(packet.MapId);
+            if (selected == null)
+            {
+                Error(peer, "선택할 수 없는 맵입니다.");
+                return;
+            }
+            if (selected.Id != waiting.Map.Id)
+            {
+                foreach (var member in waiting.Members) member.Ready = false;
+            }
+            waiting.SelectedMap = selected;
+            RoomState(waiting);
+            return;
+        }
         if (packet.Type == "select")
         {
             if (peer.Ready)
@@ -172,7 +201,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
         if (waiting.Members.Count < minimumPlayers || !waiting.Members.All(p => p.Ready)) return;
 
         var roster = waiting.Members.Select(p => (p.Id, p.Name, p.Character)).ToList();
-        var match = new Match(Guid.NewGuid().ToString("N"), roster, map);
+        var match = new Match(Guid.NewGuid().ToString("N"), roster, waiting.Map.Id);
         waiting.Game = match;
         foreach (var member in waiting.Members)
         {
@@ -207,7 +236,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, string ma
 
     private void RoomState(Room room) => Broadcast(room, new
     {
-        Type = "room", RoomId = room.Id, Required = minimumPlayers, Capacity = roomCapacity, MapId = map, HostId = room.Members[0].Id,
+        Type = "room", RoomId = room.Id, Required = minimumPlayers, Capacity = roomCapacity,
+        HostId = room.Host.Id, MapId = room.Map.Id, MapConfirmed = room.SelectedMap != null,
         Players = room.Members.Select(p => new { p.Id, p.Name, p.Character, p.Ready }).ToArray()
     });
 

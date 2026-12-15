@@ -50,11 +50,14 @@ public sealed class Match
     private int nextShotId, nextItemId;
     public IReadOnlyList<Pickup> Items => items;
     public List<PickupEvent> PickupsThisTick { get; } = new();
-    public IReadOnlyList<Obstacle> Obstacles { get; } = new Obstacle[]
+    public static readonly MapInfo Plain = new("plain", "기본맵", new Obstacle[]
     {
         new(-3.5f, -1.5f, 1.4f), new(3.5f, -1.5f, 1.4f),
         new(-3.5f, 1.5f, 1.4f), new(3.5f, 1.5f, 1.4f)
-    };
+    });
+    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain };
+    public static MapInfo? FindMap(string id) => AvailableMaps.FirstOrDefault(map => map.Id == id);
+    public IReadOnlyList<Obstacle> Obstacles { get; }
     public string MatchId { get; }
     public string MapId { get; }
     public int Tick { get; private set; }
@@ -92,7 +95,9 @@ public sealed class Match
         if (roster.Count is < 2 or > 4)
             throw new ArgumentOutOfRangeException(nameof(roster));
         MatchId = matchId;
-        MapId = mapId is "zone" or "magnetic" ? "zone" : "plain";
+        var map = FindMap(mapId) ?? Plain;
+        MapId = map.Id;
+        Obstacles = map.Obstacles;
         for (int i = 0; i < roster.Count; i++)
         {
             var (id, name, character) = roster[i];
