@@ -65,8 +65,8 @@ Check(reach.Players[0].SpeedTicks == buffDuration && reach.Players[1].RapidTicks
     && reach.Items.Count == 1, "같은 거리에서 너구리만 1.4칸 이내의 아이템을 획득");
 
 var cover = new Match("cover", players);
-Check(Match.FindMap("plain") == Match.Plain && Match.FindMap("train") == Match.Railway && Match.FindMap("zone") == null,
-    "방장이 기본맵과 폭주 열차를 선택 가능");
+Check(Match.FindMap("plain") == Match.Plain && Match.FindMap("train") == Match.Railway &&
+    Match.FindMap("zone") == Match.Storm && Match.FindMap("unknown") == null, "서버에 등록된 맵만 선택 가능");
 Check(cover.MapId == Match.Plain.Id && cover.Obstacles.SequenceEqual(Match.Plain.Obstacles),
     "기본 경기의 장애물 배치가 대기실 미리보기와 일치");
 cover.Input(1, 1, 0, 1, false);
@@ -207,6 +207,46 @@ Check(hp.Tick == 2 * minute && hp.Outcome == "WIN" && hp.Results[0].Id == 1
     && hp.Results[0].Hp == 100 && hp.Results[1].Hp == 80, "제한 시간에 체력이 다르면 HP가 높은 플레이어 승리");
 
 CheckRailway();
+CheckStorm();
+
+void CheckStorm()
+{
+    const int second = Match.TicksPerSecond;
+    var storm = new Match("storm", new[] { (1, "거북", "turtle"), (2, "여우", "fox") }, "zone");
+    storm.TryPlaceItem("speed", new(-8, 4));
+    storm.TryPlaceItem("heal", new(8, 4));
+    Advance(storm, 60 * second - 1);
+    Check(storm.SafeRadius < 0 && storm.Players.All(p => p.Hp == 100), "일반전에는 자기장 피해 없음");
+    storm.Step();
+    Check(storm.SafeRadius == 12 && storm.Sudden, "서든데스 시작 시 안전 반경 12칸");
+    Advance(storm, 10 * second);
+    Check(storm.SafeRadius == 10 && storm.Items.Count == 2, "10초마다 안전 반경 2칸 감소");
+    Advance(storm, 10 * second);
+    Check(storm.SafeRadius == 8 && storm.Items.All(p => p.X * p.X + p.Y * p.Y <= 7.6f * 7.6f)
+        && !storm.TryPlaceItem("speed", new(-8, 4)), "안전 구역 안에만 아이템 유지");
+    Advance(storm, 10 * second);
+    Check(storm.SafeRadius == 6 && storm.Players.All(p => p.Hp == 95) && storm.Players[0].Guarded,
+        "자기장 밖에서는 등껍질 방어와 관계없이 체력 5 감소");
+    Advance(storm, second - 1);
+    Check(storm.Players.All(p => p.Hp == 95), "같은 초에 자기장 피해가 반복되지 않음");
+    storm.Step();
+    Check(storm.Players.All(p => p.Hp == 90), "자기장 밖에 머무르면 초당 5 피해");
+    Advance(storm, 18 * second);
+    Check(storm.Outcome == "DRAW" && storm.Results.All(p => p.Kills == 0 && !p.Left),
+        "자기장 동시 탈락은 무승부이며 킬 점수 없음");
+
+    var inside = new Match("center", players, "zone");
+    inside.TryPlaceItem("speed", new(-8, 4));
+    inside.TryPlaceItem("rapid", new(8, 4));
+    inside.Input(1, 1, 1, 0, false);
+    inside.Input(2, 1, -1, 0, false);
+    Advance(inside, 40);
+    foreach (int id in new[] { 1, 2 }) inside.Input(id, 2, 0, 1, false);
+    Advance(inside, 22);
+    foreach (int id in new[] { 1, 2 }) inside.Input(id, 3, 0, 0, false);
+    Advance(inside, 120 * second - inside.Tick);
+    Check(inside.SafeRadius == 2 && inside.Results.All(p => p.Hp == 100), "마지막 안전 반경은 2칸이며 안쪽은 피해 없음");
+}
 
 void CheckRailway()
 {

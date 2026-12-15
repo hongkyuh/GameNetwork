@@ -39,7 +39,9 @@ namespace AnimalFighter.Client
         Texture2D grass, crate, guardRing, arrow;
         Texture2D yard, warningLane;
         readonly Texture2D[] cars = new Texture2D[RailwayArt.CarKinds];
-        bool railway;
+        Texture2D grassland;
+        readonly Dictionary<int, Texture2D> storms = new Dictionary<int, Texture2D>();
+        string mapId;
         TrainView train;
         readonly Texture2D[] scarves = new Texture2D[4];
         readonly PlayerTags tags = new PlayerTags();
@@ -82,10 +84,12 @@ namespace AnimalFighter.Client
             if (!int.TryParse(Arg("-udp", "7778"), out udpPort))
                 udpPort = 7778;
             grass = Meadow();
-            yard = RailImage(RailwayArt.Yard());
-            warningLane = RailImage(RailwayArt.WarningLane());
+            grassland = PixelImage(FieldArt.Grassland());
+            foreach (int r in FieldArt.Radii) storms.Add(r, PixelImage(FieldArt.StormRing(r)));
+            yard = PixelImage(RailwayArt.Yard());
+            warningLane = PixelImage(RailwayArt.WarningLane());
             for (int i = 0; i < cars.Length; i++)
-                cars[i] = RailImage(RailwayArt.Car(i));
+                cars[i] = PixelImage(RailwayArt.Car(i));
             crate = Tile(ArenaTiles.Crate);
             foreach (string kind in new[] { "heal", "speed", "rapid", "large" })
                 itemIcons.Add(kind, Tile(ArenaTiles.Icon(kind)));
@@ -222,7 +226,7 @@ namespace AnimalFighter.Client
                 case "start":
                     maps.Close();
                     matchId = packet.MatchId;
-                    railway = packet.MapId == RailwayArt.MapId;
+                    mapId = packet.MapId;
                     train = null;
                     obstacles = packet.Obstacles ?? Array.Empty<Obstacle>();
                     items = packet.Items ?? Array.Empty<Pickup>();
@@ -302,6 +306,8 @@ namespace AnimalFighter.Client
             net?.Dispose();
             Destroy(grass);
             Destroy(yard);
+            Destroy(grassland);
+            foreach (var storm in storms.Values) Destroy(storm);
             Destroy(warningLane);
             foreach (var car in cars) Destroy(car);
             Destroy(crate);
@@ -437,16 +443,18 @@ namespace AnimalFighter.Client
             for (int i = 0; i < maps.Options.Length; i++)
             {
                 var option = maps.Options[i];
-                float x = 55 + 432 * i;
-                Box(new Rect(x, 119, 418, 111), Pine);
-                var preview = new Rect(x + 10, 125, 165, 99);
-                DrawField(preview, option.Obstacles, option.IsRailway);
-                if (option.IsRailway) DrawTrain(preview, RailwayArt.Preview);
-                Text(new Rect(x + 194, 122, 214, 31), option.Name, 21, Cream, true);
-                Text(new Rect(x + 194, 153, 214, 24), option.Rule, 16, Fog);
-                Text(new Rect(x + 194, 177, 214, 24), option.Danger, 16, option.IsRailway ? Honey : Fog);
-                Text(new Rect(x + 194, 201, 214, 24), option.Shot, 16, Fog);
-                if (Button(new Rect(x, 230, 418, 40), option.Name + " 선택", maps.CanChoose(mine) && !readyPending))
+                float x = 55 + 432 * (i % 2), y = 119 + 187 * (i / 2);
+                Box(new Rect(x, y, 418, 128), Pine);
+                var preview = new Rect(x + 10, y + 10, 180, 108);
+                DrawField(preview, option.Obstacles, option.Id);
+                if (option.Id == RailwayArt.MapId) DrawTrain(preview, RailwayArt.Preview);
+                if (option.Id == FieldArt.Storm) GUI.DrawTexture(preview, storms[4]);
+                var info = option.Description;
+                Text(new Rect(x + 205, y + 6, 205, 31), option.Name, 21, Cream, true);
+                Text(new Rect(x + 205, y + 40, 205, 24), info.Rule, 16, Fog);
+                Text(new Rect(x + 205, y + 67, 205, 24), info.Danger, 16, option.Id == "plain" ? Fog : Honey);
+                Text(new Rect(x + 205, y + 94, 205, 24), info.Detail, 16, Fog);
+                if (Button(new Rect(x, y + 128, 418, 44), option.Name + " 선택", maps.CanChoose(mine) && !readyPending))
                     _ = net.Send(maps.Select(option));
             }
         }
@@ -467,7 +475,7 @@ namespace AnimalFighter.Client
             }
             if (maps.Open) DrawMaps(mine);
             else DrawCharacters(mine);
-            for (int i = 0; i < capacity; i++)
+            for (int i = 0; !maps.Open && i < capacity; i++)
             {
                 float y = 280 + i * 49;
                 Rect row = new Rect(55, y, 850, 43);
@@ -498,17 +506,18 @@ namespace AnimalFighter.Client
             if (Button(new Rect(55, 498, 145, 57), "나가기"))
                 Leave("");
             Text(new Rect(221, 495, 320, 62), note, 15, Honey);
-            if (maps.Current?.IsRailway == true)
-                Text(new Rect(52, 590, 854, 43), "열차 진입 3초 전 선로가 빨갛게 변합니다. 열차에 닿으면 즉시 탈락합니다.", 16, Fog);
+            string hint = maps.Open ? "맵을 바꾸면 참가자 전원이 다시 준비해야 합니다." : maps.Current?.Hint;
+            if (hint != null)
+                Text(new Rect(52, 590, 854, 43), hint, 16, Fog);
             else Controls();
         }
 
         string CharacterId(string id) => id != null && characters.ContainsKey(id) ? id : "fox";
         Vector2 Point(float x, float y) => Point(field, x, y);
         static Vector2 Point(Rect area, float x, float y) => new Vector2(area.center.x + x * area.width / 20f, area.center.y - y * area.height / 12f);
-        void DrawField(Rect area, Obstacle[] boxes, bool isRailway)
+        void DrawField(Rect area, Obstacle[] boxes, string fieldId)
         {
-            GUI.DrawTexture(area, isRailway ? yard : grass);
+            GUI.DrawTexture(area, fieldId == RailwayArt.MapId ? yard : fieldId == FieldArt.Storm ? grassland : grass);
             foreach (var obstacle in boxes)
             {
                 Vector2 center = Point(area, obstacle.X, obstacle.Y);
@@ -541,12 +550,14 @@ namespace AnimalFighter.Client
             float now = Time.unscaledTime;
             float pulse = feedback.Pulse(now, remaining);
             Color warning = Color.Lerp(Ember, Honey, pulse);
-            Text(new Rect(63, 16, 290, 52), sudden ? "서든데스" : railway ? "폭주 열차" : "애니멀 파이터", 28, sudden ? warning : Cream, true);
+            string title = mapId == "plain" ? "애니멀 파이터" : maps.Current?.Name;
+            Text(new Rect(63, 16, 290, 52), sudden ? "서든데스" : title, 28, sudden ? warning : Cream, true);
             int clockSize = sudden && remaining <= 10 ? 42 + Mathf.RoundToInt(3 * pulse) : 39;
             Text(new Rect(633, 9, 265, 65), string.Format("{0:00}:{1:00}", remaining / 60, remaining % 60), clockSize, sudden ? warning : Cream, true, TextAnchor.MiddleRight);
             Box(new Rect(field.x - 3, field.y - 3, field.width + 6, field.height + 6), sudden ? Color.Lerp(Signal, Ember, .35f + .5f * pulse) : Ink);
-            DrawField(field, obstacles, railway);
-            if (railway && train?.Visible == true)
+            var mine = Array.Find(players, p => p.Id == me);
+            DrawField(field, obstacles, mapId);
+            if (mapId == RailwayArt.MapId && train?.Visible == true)
             {
                 DrawTrain(field, train);
                 bool incoming = train.Warning > 0;
@@ -555,8 +566,14 @@ namespace AnimalFighter.Client
                 Text(statusBar, incoming ? $"열차 진입 {train.Warning}초 전" : "열차 통과 중",
                     22, incoming ? Color.white : Honey, true, TextAnchor.MiddleCenter);
             }
-            if (safeRadius >= 0)
-                Zone();
+            if (mapId == FieldArt.Storm && storms.TryGetValue((int)safeRadius, out var ring))
+            {
+                GUI.DrawTexture(field, ring);
+                bool outside = mine?.Alive == true && mine.X * mine.X + mine.Y * mine.Y > safeRadius * safeRadius;
+                var bar = new Rect(310, 17, 340, 46);
+                Box(bar, outside ? Tint(0x9C3958) : Tint(0x4E3A76));
+                Text(bar, FieldArt.StormLabel(safeRadius, remaining, outside), 20, Color.white, true, TextAnchor.MiddleCenter);
+            }
             foreach (var item in items)
             {
                 if (!itemIcons.TryGetValue(item.Kind, out var icon))
@@ -569,7 +586,6 @@ namespace AnimalFighter.Client
                 Box(new Rect(pos.x + 10, pos.y - 16 - lift, 7, 3), Cream);
             }
             tags.Clear();
-            var mine = Array.Find(players, p => p.Id == me);
             label.fontSize = 14;
             label.fontStyle = FontStyle.Bold;
             foreach (var p in players)
@@ -726,23 +742,6 @@ namespace AnimalFighter.Client
                 bool right = i % 2 == 1, bottom = i >= 2;
                 Box(new Rect(right ? field.xMax - 52 : field.x, bottom ? field.yMax - 4 : field.y, 52, 4), edge);
                 Box(new Rect(right ? field.xMax - 4 : field.x, bottom ? field.yMax - 24 : field.y, 4, 24), edge);
-            }
-        }
-
-        void Zone()
-        {
-            const int stripes = 48;
-            float height = field.height / stripes;
-            Color shade = new Color(.16f, .15f, .38f, .42f);
-            for (int i = 0; i < stripes; i++)
-            {
-                float worldY = (i + .5f) * 12f / stripes - 6;
-                float halfWidth = Mathf.Sqrt(Mathf.Max(0, safeRadius * safeRadius - worldY * worldY)) * field.width / 20f;
-                float width = Mathf.Max(0, field.width / 2 - halfWidth);
-                if (width <= 0)
-                    continue;
-                Box(new Rect(field.x, field.y + i * height, width, height + 1), shade);
-                Box(new Rect(field.xMax - width, field.y + i * height, width, height + 1), shade);
             }
         }
 

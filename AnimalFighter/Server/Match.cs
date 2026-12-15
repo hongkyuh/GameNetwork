@@ -60,7 +60,12 @@ public sealed class Match
         new(-3.5f, -3.2f, 1.4f), new(3.5f, -3.2f, 1.4f),
         new(-3.5f, 3.2f, 1.4f), new(3.5f, 3.2f, 1.4f)
     });
-    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain, Railway };
+    public static readonly MapInfo Storm = new("zone", "폭풍 초원", new Obstacle[]
+    {
+        new(-4.6f, -1.55f, 1.4f), new(4.6f, -1.55f, 1.4f),
+        new(-4.6f, 1.55f, 1.4f), new(4.6f, 1.55f, 1.4f)
+    });
+    public static IReadOnlyList<MapInfo> AvailableMaps { get; } = new[] { Plain, Storm, Railway };
     public static MapInfo? FindMap(string id) => AvailableMaps.FirstOrDefault(map => map.Id == id);
     public IReadOnlyList<Obstacle> Obstacles { get; }
     public string MatchId { get; }
@@ -70,7 +75,7 @@ public sealed class Match
     public bool Sudden => Tick >= SuddenTick;
     private const float TrainHalfHeight = .8f;
     public TrainView? Train { get; private set; }
-    public float SafeRadius => MapId == "zone" && Sudden
+    public float SafeRadius => MapId == Storm.Id && Sudden
         ? Math.Max(2, 12 - 2 * ((Tick - SuddenTick) / (10 * TicksPerSecond))) : -1;
     public string Outcome { get; private set; } = "";
     public bool Finished => Outcome.Length != 0;
@@ -141,6 +146,8 @@ public sealed class Match
         if (Finished) return;
         Tick++;
         Train = TrainAtTick();
+        if (SafeRadius > 0 && Tick % (10 * TicksPerSecond) == 0)
+            items.RemoveAll(item => !InsideSafeArea(new Vector2(item.X, item.Y)));
         if (Tick % (10 * TicksPerSecond) == 0 && Tick < EndTick && items.Count < 2)
             SpawnItem();
         foreach (var p in fighters.Values)
@@ -202,14 +209,16 @@ public sealed class Match
         {
             var position = new Vector2((Random.Shared.NextSingle() * 2 - 1) * rangeX,
                                        (Random.Shared.NextSingle() * 2 - 1) * rangeY);
-            if (SafeRadius > 0 && position.LengthSquared() > limit * limit) continue;
             if (TryPlaceItem(kind, position)) return;
         }
     }
 
+    private bool InsideSafeArea(Vector2 position) =>
+        SafeRadius < 0 || position.LengthSquared() <= (SafeRadius - .4f) * (SafeRadius - .4f);
+
     internal bool TryPlaceItem(string kind, Vector2 position)
     {
-        if (items.Count >= 2 || !ItemKinds.Contains(kind)) return false;
+        if (items.Count >= 2 || !ItemKinds.Contains(kind) || !InsideSafeArea(position)) return false;
         if (MapId == Railway.Id && Math.Abs(position.Y) <= TrainHalfHeight + PlayerRadius) return false;
         if (Math.Abs(position.X) > HalfWidth - .4f || Math.Abs(position.Y) > HalfHeight - .4f) return false;
         if (Obstacles.Any(box => Math.Abs(position.X - box.X) < box.Size / 2 + .5f

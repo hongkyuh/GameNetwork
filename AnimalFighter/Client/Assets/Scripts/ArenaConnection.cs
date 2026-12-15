@@ -43,10 +43,31 @@ namespace AnimalFighter.Client
     {
         public string Id, Name;
         public Obstacle[] Obstacles;
-        public bool IsRailway => Id == RailwayArt.MapId;
-        public string Rule => IsRailway ? "20초마다 10초 통과" : $"나무 상자 {Obstacles.Length}개";
-        public string Danger => IsRailway ? "접촉 시 즉시 탈락" : "상자 뒤로 엄폐";
-        public string Shot => IsRailway ? "총알은 열차 통과" : "상자가 총알 차단";
+        public (string Rule, string Danger, string Detail) Description
+        {
+            get
+            {
+                switch (Id)
+                {
+                    case FieldArt.Storm: return ("60초 남으면 시작", "구역 밖 초당 5 피해", "10초마다 원 축소");
+                    case RailwayArt.MapId: return ("20초마다 10초 통과", "접촉 시 즉시 탈락", "총알은 열차 통과");
+                    default: return ($"나무 상자 {Obstacles.Length}개", "상자 뒤로 엄폐", "상자가 총알 차단");
+                }
+            }
+        }
+
+        public string Hint
+        {
+            get
+            {
+                switch (Id)
+                {
+                    case FieldArt.Storm: return "서든데스에 안전 구역이 줄어듭니다. 점선은 다음 경계이고 보라색 영역에서는 초당 체력 5를 잃습니다.";
+                    case RailwayArt.MapId: return "열차 진입 3초 전 선로가 빨갛게 변합니다. 열차에 닿으면 즉시 탈락합니다.";
+                    default: return null;
+                }
+            }
+        }
     }
 
     [Serializable]
