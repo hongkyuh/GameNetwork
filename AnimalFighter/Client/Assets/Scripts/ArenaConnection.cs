@@ -18,7 +18,7 @@ namespace AnimalFighter.Client
     {
         public const float BuffDurationTicks = 5 * 30;
         public string Character;
-        public int Id, Hp, Dx, Dy;
+        public int Id, Slot, Hp, Dx, Dy;
         public int SpeedTicks, RapidTicks, LargeTicks;
         public string Name;
         public float X, Y;
@@ -72,7 +72,7 @@ namespace AnimalFighter.Client
     [Serializable]
     public class Score
     {
-        public int Id, Rank, Kills, Hp, Points;
+        public int Id, Slot, Rank, Kills, Hp, Points;
         public string Name, Character;
         public bool Left;
     }

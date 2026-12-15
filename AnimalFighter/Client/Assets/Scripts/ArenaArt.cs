@@ -5,13 +5,7 @@ namespace AnimalFighter.Client
     static class ArenaArt
     {
         internal static readonly Color Ink = Tint(0x102522), Night = Tint(0x142E29), Pine = Tint(0x214139), Moss = Tint(0x506E53), Cream = Tint(0xFAE8B3), Fog = Tint(0xB8CAB4), Honey = Tint(0xFFB84B), Leaf = Tint(0xAFDB80);
-        internal static readonly Color[] PlayerColors =
-        {
-            Tint(0xEC8848),
-            Tint(0x77BEBC),
-            Tint(0xDD9CB4),
-            Tint(0xC4ABEC)
-        };
+        internal static Color PlayerColor(int slot) => Tint(ArenaTiles.PlayerColor(slot));
         public static Color Tint(int n) => new Color32((byte)(n >> 16), (byte)(n >> 8), (byte)n, 255);
 
         public static Texture2D Tile(string[] rows) => Sprite(rows, pixel => ArenaTiles.Color(pixel), false);

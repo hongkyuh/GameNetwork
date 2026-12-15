@@ -24,13 +24,7 @@ sealed class ArenaWindow : Form
     static readonly Color Leaf = Color.FromArgb(174, 223, 126);
     static readonly Color Ink = Color.FromArgb(17, 38, 34);
     static readonly Color Ember = Color.FromArgb(243, 110, 74);
-    static readonly Color[] PlayerColors =
-    {
-        Color.Coral,
-        Color.FromArgb(121, 205, 200),
-        Color.LightPink,
-        Color.Plum
-    };
+    static Color PlayerColor(int slot) => TileColor(ArenaTiles.PlayerColor(slot));
     static readonly RectangleF Field = new RectangleF(61, 82, 838, 503);
     readonly TextBox nickname = new(), host = new();
     readonly Button primary = new(), leave = new(), mapMenu = new();
@@ -47,6 +41,9 @@ sealed class ArenaWindow : Form
     readonly Dictionary<(int, bool), Font> fonts = new();
     readonly Bitmap terrain = CreateTerrain();
     readonly Bitmap crate = CreateTile(ArenaTiles.Crate);
+    readonly Bitmap arrow = CreateTile(ArenaTiles.LocalArrow);
+    readonly Bitmap[] scarves = Enumerable.Range(1, 4).Select(slot => CreateTile(ArenaTiles.Scarf(slot))).ToArray();
+    readonly PlayerTags tags = new();
     readonly Dictionary<string, Bitmap> itemIcons = new[] { "heal", "speed", "rapid", "large" }
         .ToDictionary(kind => kind, kind => CreateTile(ArenaTiles.Icon(kind)));
     readonly List<(PickupEvent Event, double Time)> collected = new();
@@ -561,6 +558,19 @@ sealed class ArenaWindow : Form
         return key != null && sprites.TryGetValue(key, out var image) ? image : sprites["fox"];
     }
 
+    void DrawAvatar(Graphics g, RectangleF area, string character, int slot, bool flash = false)
+    {
+        Sprite(g, Portrait(character, flash), area);
+        if (slot >= 1 && slot <= scarves.Length)
+            Sprite(g, scarves[slot - 1], area);
+    }
+
+    void DrawNumber(Graphics g, int slot, float x, float y, int size)
+    {
+        Fill(g, new RectangleF(x, y, size, size), PlayerColor(slot));
+        Caption(g, slot.ToString(), x - 2, y - 1, size + 4, size + 1, size <= 19 ? 14 : 16, Ink, true, true);
+    }
+
     static Color TileColor(int rgb) => Color.FromArgb(255, Color.FromArgb(rgb));
 
     static Bitmap CreateTile(string[] pixels)
@@ -679,7 +689,7 @@ sealed class ArenaWindow : Form
             using var focus = new Pen(Fog, 2);
             g.DrawRectangle(focus, 2, 2, 198, 156);
         }
-        Sprite(g, Portrait(key), new RectangleF(61, 8, 80, 80));
+        DrawAvatar(g, new RectangleF(61, 8, 80, 80), key, LocalMember?.Slot ?? 0);
         Caption(g, CharacterArt.Label(key), 5, 88, 192, 32, 23, selected ? Gold : Cream, true, true);
         Caption(g, CharacterArt.Brief(key), 3, 121, 196, 30, 16, selected ? Cream : Fog, false, true);
     }
@@ -723,12 +733,12 @@ sealed class ArenaWindow : Form
 
             var p = room[i];
             Fill(g, new RectangleF(61, y, 835, 39), Pine);
-            Fill(g, new RectangleF(61, y, 6, 39), PlayerColors[i]);
-            Sprite(g, Portrait(p.Character), new RectangleF(77, y + 2, 35, 35));
-            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 125, y, 360, 39, 19, Cream, true);
+            DrawNumber(g, p.Slot, 72, y + 7, 25);
+            DrawAvatar(g, new RectangleF(108, y + 2, 35, 35), p.Character, p.Slot);
+            Caption(g, p.Name + (p.Id == id ? "  (나)" : ""), 155, y, 330, 39, 19, p.Id == id ? Gold : Cream, true);
             if (p.Id == maps.HostId)
                 Caption(g, "방장", 490, y, 74, 39, 17, Gold, true, true);
-            Caption(g, CharacterArt.Label(p.Character), 586, y, 118, 39, 17, PlayerColors[i], true, true);
+            Caption(g, CharacterArt.Label(p.Character), 586, y, 118, 39, 17, PlayerColor(p.Slot), true, true);
             Caption(g, p.Ready ? "준비 완료" : "준비 중", 735, y, 142, 39, 17, p.Ready ? Leaf : Fog, true, true);
         }
 
@@ -793,10 +803,15 @@ sealed class ArenaWindow : Form
             Sprite(g, icon, new RectangleF(point.X - 17, point.Y - 19 + bob, 34, 34));
         }
 
-        for (int i = 0; i < fighters.Length; i++)
+        tags.Clear();
+        var player = Array.Find(fighters, p => p.Id == id);
+        foreach (var p in fighters)
+            if (p.Alive && p.Id != id) DrawFighter(p);
+        if (player?.Alive == true) DrawFighter(player);
+        DrawTags(g);
+
+        void DrawFighter(Player p)
         {
-            var p = fighters[i];
-            if (!p.Alive) continue;
             PointF pos = positions.TryGetValue(p.Id, out var smooth) ? smooth : new PointF(p.X, p.Y);
             var o = Point(pos.X, pos.Y);
             Fill(g, new RectangleF(o.X - 16, o.Y + 13, 32, 5), Pine);
@@ -806,16 +821,14 @@ sealed class ArenaWindow : Form
                 g.DrawEllipse(shield, o.X - 23, o.Y - 26, 46, 46);
             }
             bool struck = feedback.Impacts.Any(h => h.Id == p.Id && h.Age(now) < .11f);
-            Sprite(g, Portrait(p.Character, struck), new RectangleF(o.X - 21, o.Y - 24, 42, 42));
+            DrawAvatar(g, new RectangleF(o.X - 21, o.Y - 24, 42, 42), p.Character, p.Slot, struck);
             var dir = new System.Numerics.Vector2(p.Dx, p.Dy);
             if (dir.LengthSquared() > 0)
                 dir = System.Numerics.Vector2.Normalize(dir);
             Fill(g, new RectangleF(o.X + 21 * dir.X - 2, o.Y - 21 * dir.Y - 2, 5, 5), p.Id == id ? Gold : Cream);
             Fill(g, new RectangleF(o.X - 20, o.Y - 33, 40, 6), Ink);
-            Fill(g, new RectangleF(o.X - 19, o.Y - 32, 38 * Math.Clamp(p.Hp / 100f, 0, 1), 4), PlayerColors[i]);
-            string tag = p.Name + (p.Id == id ? " · 나" : "");
-            Caption(g, tag, o.X - 94, o.Y + 20, 190, 24, 14, Ink, true, true);
-            Caption(g, tag, o.X - 95, o.Y + 19, 190, 24, 14, p.Id == id ? Gold : Cream, true, true);
+            Fill(g, new RectangleF(o.X - 19, o.Y - 32, 38 * Math.Clamp(p.Hp / 100f, 0, 1), 4), PlayerColor(p.Slot));
+            tags.Add(p, p.Id == id, o.X, o.Y, g.MeasureString(p.Name, Face(14, true)).Width);
         }
 
         foreach (var b in bullets)
@@ -845,11 +858,24 @@ sealed class ArenaWindow : Form
         foreach (var entry in collected)
             DrawPickup(g, entry.Event, (float)(now - entry.Time));
 
-        var player = Array.Find(fighters, p => p.Id == id);
         int hp = player?.Hp ?? 0;
         if (hp > 0) DrawBuffs(g, player);
         Caption(g, hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중", 60, 589, 490, 48, 20, ownHit > 0 ? Ember : hp > 0 ? Cream : Gold, true);
-        Caption(g, $"생존   {fighters.Count(p => p.Alive)} / {fighters.Length}", 713, 589, 183, 48, 19, Fog, false, true);
+        Caption(g, $"생존   {tags.Count} / {fighters.Length}", 713, 589, 183, 48, 19, Fog, false, true);
+    }
+
+    void DrawTags(Graphics g)
+    {
+        tags.Arrange(Field.Left + 2, Field.Top + 2, Field.Right - 2, Field.Bottom - 2);
+        for (int i = 0; i < tags.Count; i++)
+        {
+            var tag = tags[i];
+            if (tag.Mine)
+                Sprite(g, arrow, new RectangleF(tag.X - 12, tag.Y - 50, 24, 14));
+            Fill(g, new RectangleF(tag.Left, tag.Top, tag.Width, PlayerTags.Height), Ink);
+            DrawNumber(g, tag.Player.Slot, tag.Left + 1, tag.Top + 1, 19);
+            Caption(g, tag.Player.Name, tag.Left + 23, tag.Top - 1, tag.Width - 25, 22, 14, tag.Mine ? Gold : Cream, true);
+        }
     }
 
     void DrawPickup(Graphics g, PickupEvent pickup, float age)
@@ -920,7 +946,8 @@ sealed class ArenaWindow : Form
             }
         }
         int a = (int)(255 * Math.Clamp((numberTime - age) / .20f, 0, 1));
-        float left = Math.Clamp(at.X - 39, Field.Left, Field.Right - 78);
+        float offset = own ? (at.X > Field.Right - 75 ? -39 : 39) : 0;
+        float left = Math.Clamp(at.X + offset - 39, Field.Left, Field.Right - 78);
         float top = Math.Clamp(at.Y - 61 - 42 * age, Field.Top, Field.Bottom - 32);
         string amount = "-" + damage;
         Caption(g, amount, left + 2, top + 2, 78, 32, 22, Color.FromArgb(a, Ink), true, true);
@@ -954,8 +981,9 @@ sealed class ArenaWindow : Form
             float y = 260 + i * 49;
             Fill(g, new RectangleF(60, y, 836, 45), Pine);
             Caption(g, v.Rank > 0 ? v.Rank + "위" : "—", 72, y, 69, 45, 18, Cream, true);
-            Sprite(g, Portrait(v.Character), new RectangleF(135, y + 4, 37, 37));
-            Caption(g, v.Name + (v.Id == id ? " (나)" : "") + (v.Left ? " · 이탈" : ""), 178, y, 332, 45, 18, Cream);
+            DrawNumber(g, v.Slot, 135, y + 10, 25);
+            DrawAvatar(g, new RectangleF(172, y + 4, 37, 37), v.Character, v.Slot);
+            Caption(g, v.Name + (v.Id == id ? " (나)" : "") + (v.Left ? " · 이탈" : ""), 217, y, 293, 45, 18, v.Id == id ? Gold : Cream);
             Caption(g, v.Kills.ToString(), 510, y, 120, 45, 18, Cream, false, true);
             Caption(g, v.Hp.ToString(), 642, y, 120, 45, 18, Cream, false, true);
             Caption(g, "+" + v.Points, 774, y, 117, 45, 19, Leaf, true, true);
@@ -970,6 +998,9 @@ sealed class ArenaWindow : Form
             connection?.Dispose();
             terrain.Dispose();
             crate.Dispose();
+            arrow.Dispose();
+            foreach (var scarf in scarves)
+                scarf.Dispose();
             foreach (var icon in itemIcons.Values)
                 icon.Dispose();
             foreach (var face in portraits.Values)

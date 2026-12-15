@@ -2,6 +2,43 @@ namespace AnimalFighter.Client
 {
     static class ArenaTiles
     {
+        public static readonly string[] LocalArrow =
+        {
+            "------------",
+            "-yyyyyyyyyy-",
+            ".-yyyyyyyy-.",
+            "..-yyyyyy-..",
+            "...-yyyy-...",
+            "....-yy-....",
+            ".....--....."
+        };
+
+        public static int PlayerColor(int slot)
+        {
+            switch (slot)
+            {
+                case 1: return 0xFF886F;
+                case 2: return 0x74DDFF;
+                case 3: return 0xA6E784;
+                case 4: return 0xD4A6FF;
+                default: return 0xFCEEC9;
+            }
+        }
+
+        // 캐릭터와 같은 20칸 크기로 만들어 피격 중에도 목도리 색을 유지한다.
+        public static string[] Scarf(int slot)
+        {
+            var rows = new string[20];
+            for (int y = 0; y < rows.Length; y++) rows[y] = "....................";
+            char color = (char)('0' + slot);
+            rows[14] = ".....----------.....";
+            rows[15] = ".....-@@@@@@@@---...".Replace('@', color);
+            rows[16] = ".....-@@@@@@@@@@@-..".Replace('@', color);
+            rows[17] = "......--------@@@-..".Replace('@', color);
+            rows[18] = "..............---...";
+            return rows;
+        }
+
         public static readonly string[] Crate =
         {
             "################",
@@ -113,6 +150,7 @@ namespace AnimalFighter.Client
 
         public static int Color(int code)
         {
+            if (code >= '1' && code <= '4') return PlayerColor(code - '0');
             switch (code)
             {
                 case 'H': return 0xFFDA8B;
