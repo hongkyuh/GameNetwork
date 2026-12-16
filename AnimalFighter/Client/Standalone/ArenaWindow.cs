@@ -28,8 +28,15 @@ sealed class ArenaWindow : Form
     static readonly Color Ember = Color.FromArgb(243, 110, 74);
     static Color PlayerColor(int slot) => TileColor(ArenaTiles.PlayerColor(slot));
     static readonly RectangleF Field = new RectangleF(61, 82, 838, 503);
-    readonly TextBox nickname = new(), host = new();
-    readonly Button primary = new(), leave = new(), mapMenu = new();
+    readonly TextBox nickname = new(), host = new(), loginId = new(), password = new();
+    readonly Button primary = new(), leave = new(), mapMenu = new(), ranking = new();
+    readonly Button[] modes = { new() { Text = "게스트" }, new() { Text = "로그인" }, new() { Text = "회원가입" } };
+    EntryMode mode;
+    bool profileOpen;
+    Packet profile;
+    readonly LobbyProfile board = new();
+    readonly Button previous = new() { Text = "이전" }, next = new() { Text = "다음" };
+    readonly Button[] details = Enumerable.Range(0, 5).Select(_ => new Button { Text = "기록" }).ToArray();
     readonly Button[] choices = new Button[CharacterArt.Ids.Length];
     readonly List<Button> mapButtons = new();
     LobbyMaps maps = new(null);
@@ -126,9 +133,24 @@ sealed class ArenaWindow : Form
         AccessibleName = "애니멀 파이터";
         ClientSize = new Size(840, 560);
         MinimumSize = new Size(550, 400);
-        DimensionField(nickname, "닉네임", 16, Arg("-nick", "여우" + Guid.NewGuid().ToString("N")[..4]));
+        DimensionField(nickname, "닉네임", 20, Arg("-nick", "여우" + Guid.NewGuid().ToString("N")[..4]));
         DimensionField(host, "서버 주소", 128, Arg("-host", "127.0.0.1"));
-        foreach (var button in new[] { primary, leave, mapMenu })
+        DimensionField(loginId, "아이디", 24, "");
+        DimensionField(password, "비밀번호", 64, "");
+        password.UseSystemPasswordChar = true;
+        for (int i = 0; i < modes.Length; i++)
+        {
+            var entry = (EntryMode)i;
+            modes[i].Click += (_, _) =>
+            {
+                mode = entry;
+                password.Clear();
+                notice = "";
+                LayoutScreen();
+                ActiveControl = mode == EntryMode.Guest ? nickname : loginId;
+            };
+        }
+        foreach (var button in new[] { primary, leave, mapMenu, ranking, previous, next }.Concat(modes).Concat(details))
         {
             button.FlatStyle = FlatStyle.Flat;
             button.FlatAppearance.BorderSize = 0;
@@ -137,7 +159,29 @@ sealed class ArenaWindow : Form
             button.Cursor = Cursors.Hand;
         }
 
-        Controls.AddRange(new Control[] { nickname, host, primary, leave, mapMenu });
+        Controls.AddRange(new Control[] { loginId, password, nickname, host, primary, leave, mapMenu, ranking });
+        Controls.AddRange(modes);
+        Controls.AddRange(details);
+        Controls.AddRange(new Control[] { previous, next });
+        for (int i = 0; i < details.Length; i++)
+        {
+            int index = i;
+            details[i].AccessibleName = $"최근 {i + 1}번째 경기 기록";
+            details[i].Click += (_, _) =>
+            {
+                _ = connection.Send(board.Open(profile.Recent[index]));
+                LayoutScreen();
+            };
+        }
+        previous.Click += (_, _) => { board.Previous(); LayoutScreen(); };
+        next.Click += (_, _) => { board.Next(); LayoutScreen(); };
+        ranking.Click += (_, _) =>
+        {
+            profileOpen = !profileOpen;
+            notice = "";
+            if (profileOpen) LoadProfile();
+            LayoutScreen();
+        };
         mapMenu.Click += (_, _) =>
         {
             maps.Toggle(LocalMember);
@@ -173,6 +217,12 @@ sealed class ArenaWindow : Form
         KeyDown += (_, e) => held.Add(e.KeyCode);
         KeyDown += (_, e) =>
         {
+            if (e.KeyCode == Keys.Escape && profileOpen)
+            {
+                if (board.ShowingDetail) board.Close();
+                else profileOpen = false;
+                LayoutScreen();
+            }
             if (e.KeyCode == Keys.Escape && maps.Open && !maps.Pending)
             {
                 maps.Close();
@@ -243,14 +293,42 @@ sealed class ArenaWindow : Form
 
     void LayoutScreen()
     {
-        nickname.Visible = host.Visible = view == View.Connect;
-        nickname.Enabled = host.Enabled = !connecting;
+        bool connect = view == View.Connect, guest = mode == EntryMode.Guest;
+        nickname.Visible = connect && mode != EntryMode.Login;
+        host.Visible = connect && guest;
+        loginId.Visible = password.Visible = connect && !guest;
+        loginId.Enabled = password.Enabled = nickname.Enabled = host.Enabled = !connecting;
+        for (int i = 0; i < modes.Length; i++)
+        {
+            var button = modes[i];
+            button.Visible = connect;
+            button.Enabled = !connecting;
+            button.BackColor = i == (int)mode ? Leaf : Pine;
+            button.ForeColor = i == (int)mode ? Ink : Cream;
+            Place(button, 506 + i * 128, 147, 119, 44);
+        }
         primary.Visible = view != View.Game;
-        leave.Visible = view == View.Lobby;
-        Place(nickname, 506, 245, 375, 46);
+        leave.Visible = view == View.Lobby && !profileOpen;
+        ranking.Visible = view == View.Lobby && !maps.Open;
+        ranking.Text = profileOpen ? "대기실로" : "랭킹 · 전적";
+        ranking.BackColor = Leaf;
+        Place(ranking, profileOpen ? 61 : 216, 509, 163, 52);
+        for (int i = 0; i < details.Length; i++)
+        {
+            details[i].Visible = profileOpen && !board.ShowingDetail && i < (profile?.Recent?.Length ?? 0);
+            Place(details[i], 807, 102 + 82 * i, 78, 44);
+        }
+        previous.Visible = next.Visible = profileOpen && board.ShowingDetail;
+        previous.Enabled = board.HasPrevious;
+        next.Enabled = board.HasNext;
+        Place(previous, 246, 509, 110, 52);
+        Place(next, 467, 509, 110, 52);
+        Place(nickname, 506, guest ? 245 : 371, 375, 40);
+        Place(loginId, 506, 228, 375, 40);
+        Place(password, 506, 299, 375, 40);
         Place(host, 506, 339, 375, 46);
         var member = LocalMember;
-        mapMenu.Visible = view == View.Lobby && maps.HostId == id && maps.Current != null;
+        mapMenu.Visible = view == View.Lobby && !profileOpen && maps.HostId == id && maps.Current != null;
         mapMenu.Text = maps.Open ? "닫기" : "맵 선택";
         mapMenu.Enabled = maps.CanChoose(member) && !AwaitingReply;
         Place(mapMenu, 756, 20, 142, 44);
@@ -265,8 +343,8 @@ sealed class ArenaWindow : Form
         for (int i = 0; i < choices.Length; i++)
         {
             var choice = choices[i];
-            choice.Visible = view == View.Lobby && !maps.Open;
-            if (view != View.Lobby || maps.Open) continue;
+            choice.Visible = view == View.Lobby && !maps.Open && !profileOpen;
+            if (view != View.Lobby || maps.Open || profileOpen) continue;
             Place(choice, 60 + i * 212, 83, 202, 160);
             choice.Enabled = member != null && !member.Ready && !AwaitingReply;
             choice.Invalidate();
@@ -274,15 +352,21 @@ sealed class ArenaWindow : Form
         if (view == View.Connect)
         {
             Place(primary, 506, 422, 375, 57);
-            primary.Text = connecting ? "연결 중…" : "입장하기";
+            primary.Text = connecting ? "연결 중…" : guest ? "입장하기" :
+                mode == EntryMode.Register ? "가입 후 입장" : "로그인 후 입장";
             primary.Enabled = !connecting;
         }
         else if (view == View.Lobby)
         {
             Place(primary, 556, 509, 340, 52);
             Place(leave, 61, 509, 140, 52);
-            primary.Text = member?.Ready == true ? "준비 취소" : "준비하기";
-            primary.Enabled = member != null && !AwaitingReply && !maps.Open;
+            primary.Text = profileOpen ? "새로고침" : member?.Ready == true ? "준비 취소" : "준비하기";
+            if (profileOpen && board.ShowingDetail)
+            {
+                Place(primary, 608, 509, 288, 52);
+                primary.Text = "목록으로";
+            }
+            primary.Enabled = profileOpen ? profile != null : member != null && !AwaitingReply && !maps.Open;
         }
         else if (view == View.Result)
         {
@@ -302,9 +386,11 @@ sealed class ArenaWindow : Form
     {
         if (view == View.Connect && !connecting)
         {
-            if (string.IsNullOrWhiteSpace(nickname.Text) || string.IsNullOrWhiteSpace(host.Text))
+            if ((mode != EntryMode.Login && string.IsNullOrWhiteSpace(nickname.Text)) ||
+                (mode == EntryMode.Guest && string.IsNullOrWhiteSpace(host.Text)))
             {
-                notice = "닉네임과 서버 주소를 입력하세요.";
+                notice = "닉네임과 접속 정보를 확인하세요.";
+                Invalidate();
                 return;
             }
 
@@ -313,7 +399,14 @@ sealed class ArenaWindow : Form
             connecting = true;
             notice = "서버에 연결 중…";
             LayoutScreen();
-            _ = connection.Join(host.Text.Trim(), tcpPort, udpPort, nickname.Text.Trim());
+            _ = connection.Join(host.Text.Trim(), tcpPort, udpPort, nickname.Text.Trim(), mode, loginId.Text, password.Text);
+            password.Clear();
+        }
+        else if (view == View.Lobby && profileOpen)
+        {
+            if (board.ShowingDetail) board.Close();
+            else LoadProfile();
+            LayoutScreen();
         }
         else if (view == View.Lobby && !maps.Open && !AwaitingReply && LocalMember is { } member)
         {
@@ -330,6 +423,13 @@ sealed class ArenaWindow : Form
         }
     }
 
+    void LoadProfile()
+    {
+        board.Close();
+        profile = null;
+        board.Refresh(connection, Now, true);
+    }
+
     void SelectCharacter(string key)
     {
         var member = LocalMember;
@@ -343,6 +443,8 @@ sealed class ArenaWindow : Form
 
     void Disconnect(string reason)
     {
+        profileOpen = false;
+        profile = null;
         connection?.Dispose();
         connection = null;
         connecting = false;
@@ -377,6 +479,7 @@ sealed class ArenaWindow : Form
         }
 
         string snapshot = connection.TakeSnapshot();
+        if (view == View.Lobby && profileOpen && profile != null) board.Refresh(connection, Now);
         if (view != View.Game)
             return;
         double seconds = Now;
@@ -439,12 +542,19 @@ sealed class ArenaWindow : Form
         {
             case "welcome":
                 id = p.Id;
+                if (!string.IsNullOrEmpty(p.Name)) nickname.Text = p.Name;
                 token = p.Token;
                 SetMaps(p.Maps);
                 connecting = false;
                 view = View.Lobby;
                 notice = "";
                 Text = "Animal Fighter · " + nickname.Text;
+                break;
+            case "profile":
+                if (profileOpen) profile = p;
+                break;
+            case "timeline":
+                board.Receive(p);
                 break;
             case "room":
                 room = p.Players ?? Array.Empty<Player>();
@@ -455,6 +565,7 @@ sealed class ArenaWindow : Form
                 if (LocalMember?.Ready == pendingReady) pendingReady = null;
                 break;
             case "start":
+                profileOpen = false;
                 maps.Close();
                 pendingReady = null;
                 pendingCharacter = null;
@@ -700,10 +811,19 @@ sealed class ArenaWindow : Form
         Sprite(g, Portrait("fox"), new RectangleF(146, 211, 227, 227));
         Fill(g, new RectangleF(92, 460, 336, 3), Cream);
         Caption(g, "마지막까지 살아남으세요", 65, 469, 389, 50, 23, Cream, true, true);
-        Caption(g, "대기실 입장", 502, 147, 390, 65, 37, Cream, true);
-        Caption(g, "닉네임", 506, 208, 370, 32, 16, Fog);
-        Caption(g, "서버 주소", 506, 300, 370, 32, 16, Fog);
-        Caption(g, notice, 505, 480, 390, 68, 15, Gold);
+        if (mode == EntryMode.Guest)
+        {
+            Caption(g, "닉네임", 506, 208, 370, 32, 16, Fog);
+            Caption(g, "서버 주소", 506, 300, 370, 32, 16, Fog);
+        }
+        else
+        {
+            Caption(g, "아이디   영문·숫자·밑줄 3~24자", 506, 194, 375, 32, 16, Fog);
+            Caption(g, "비밀번호   8~64자", 506, 265, 375, 32, 16, Fog);
+            if (mode == EntryMode.Register) Caption(g, "닉네임", 506, 337, 375, 32, 16, Fog);
+        }
+        string hint = mode == EntryMode.Guest ? "게스트 전적은 닉네임별로 기록됩니다." : "같은 PC의 서버에 접속합니다.  127.0.0.1";
+        Caption(g, notice.Length > 0 ? notice : hint, 505, 480, 405, 68, 15, notice.Length > 0 ? Gold : Fog);
     }
 
     void PaintChoice(Graphics g, Button card, string key)
@@ -728,8 +848,24 @@ sealed class ArenaWindow : Form
         Caption(g, CharacterArt.Brief(key), 3, 121, 196, 30, 16, selected ? Cream : Fog, false, true);
     }
 
+    void DrawProfile(Graphics g)
+    {
+        board.Draw(profile, maps.Options,
+            (value, x, y, w, h, size, tone, bold) => Caption(g, value, x, y, w, h, size, tone switch
+            {
+                LobbyProfile.Tone.Gold => Gold, LobbyProfile.Tone.Green => Leaf,
+                LobbyProfile.Tone.Subtle => Fog, _ => Cream
+            }, bold),
+            (x, y, w, h, dark) => Fill(g, new RectangleF(x, y, w, h), dark ? Ink : Pine));
+    }
+
     void DrawLobby(Graphics g)
     {
+        if (profileOpen)
+        {
+            DrawProfile(g);
+            return;
+        }
         Caption(g, maps.Open ? "맵 선택" : "캐릭터 선택", 56, 11, 212, 62, 35, Cream, true);
         Caption(g, $"대기실   {room.Length} / {capacity}명", 270, 18, 175, 50, 20, Fog, true);
         if (maps.Current != null)
@@ -786,8 +922,8 @@ sealed class ArenaWindow : Form
             Caption(g, p.Ready ? "준비 완료" : "준비 중", 735, y, 142, 39, 17, p.Ready ? Leaf : Fog, true, true);
         }
 
-        string hint = LocalMember?.Ready == true ? "준비 취소 후 변경할 수 있습니다." : "";
-        Caption(g, notice.Length > 0 ? notice : hint, 216, 507, 330, 56, 16, notice.Length > 0 ? Gold : Fog, false, true);
+        string hint = LocalMember?.Ready == true ? "준비 중에는 변경 불가" : "";
+        Caption(g, notice.Length > 0 ? notice : hint, 382, 507, 170, 56, 14, notice.Length > 0 ? Gold : Fog, false, true);
         string rules = maps.Open ? "맵을 바꾸면 참가자 전원이 다시 준비해야 합니다." :
             maps.Current?.Hint ?? $"{required}명 이상 입장하고 전원이 준비하면 시작합니다.";
         Caption(g, rules, 57, 574, 842, 40, 17, Fog);

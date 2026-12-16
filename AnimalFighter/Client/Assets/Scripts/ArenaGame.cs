@@ -19,6 +19,11 @@ namespace AnimalFighter.Client
         ArenaConnection net;
         LobbyMaps maps = new LobbyMaps(null);
         string nickname, host, note = "", token, matchId, outcome;
+        string loginId = "", password = "";
+        EntryMode mode;
+        bool profileOpen;
+        Packet profile;
+        readonly LobbyProfile board = new LobbyProfile();
         int me, required = 2, capacity = 4, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
         bool connecting, sudden, readyPending;
         float nextInput, safeRadius = -1;
@@ -115,17 +120,24 @@ namespace AnimalFighter.Client
 
         void Join()
         {
-            if (string.IsNullOrWhiteSpace(nickname) || string.IsNullOrWhiteSpace(host))
+            if ((mode != EntryMode.Login && string.IsNullOrWhiteSpace(nickname)) ||
+                (mode == EntryMode.Guest && string.IsNullOrWhiteSpace(host)))
+            {
+                note = "닉네임과 접속 정보를 확인하세요.";
                 return;
+            }
             net?.Dispose();
             net = new ArenaConnection();
             note = "서버에 연결 중…";
             connecting = true;
-            _ = net.Join(host.Trim(), tcpPort, udpPort, nickname.Trim());
+            _ = net.Join(host.Trim(), tcpPort, udpPort, nickname.Trim(), mode, loginId, password);
+            password = "";
         }
 
         void Leave(string reason)
         {
+            profileOpen = false;
+            profile = null;
             net?.Dispose();
             net = null;
             me = 0;
@@ -157,6 +169,7 @@ namespace AnimalFighter.Client
 
             string snapshot = net.TakeSnapshot();
             float now = Time.unscaledTime;
+            if (page == Page.Lobby && profileOpen && profile != null) board.Refresh(net, now);
             feedback.Prune(now);
             for (int i = collected.Count - 1; i >= 0; i--)
                 if (now - collected[i].Started >= .75f)
@@ -217,12 +230,19 @@ namespace AnimalFighter.Client
             switch (packet.Type)
             {
                 case "welcome":
+                    if (!string.IsNullOrEmpty(packet.Name)) nickname = packet.Name;
                     me = packet.Id;
                     token = packet.Token;
                     maps = new LobbyMaps(packet.Maps);
                     page = Page.Lobby;
                     connecting = false;
                     note = "";
+                    break;
+                case "profile":
+                    if (profileOpen) profile = packet;
+                    break;
+                case "timeline":
+                    board.Receive(packet);
                     break;
                 case "room":
                     room = packet.Players ?? Array.Empty<Player>();
@@ -233,6 +253,7 @@ namespace AnimalFighter.Client
                     note = "";
                     break;
                 case "start":
+                    profileOpen = false;
                     maps.Close();
                     matchId = packet.MatchId;
                     mapId = packet.MapId;
@@ -404,14 +425,47 @@ namespace AnimalFighter.Client
             Box(new Rect(90, 448, 330, 3), Cream);
             GUI.DrawTexture(new Rect(137, 225, 232, 218), characters["fox"], ScaleMode.ScaleToFit);
             Text(new Rect(76, 462, 356, 48), "마지막까지 살아남으세요", 23, Cream, true, TextAnchor.MiddleCenter);
-            Text(new Rect(502, 143, 400, 53), "대기실 입장", 35, Cream, true);
-            Text(new Rect(504, 213, 340, 25), "닉네임", 16, Fog);
-            nickname = GUI.TextField(new Rect(501, 246, 398, 48), nickname, 16, edit);
-            Text(new Rect(504, 312, 340, 25), "서버 주소", 16, Fog);
-            host = GUI.TextField(new Rect(501, 345, 398, 48), host, 128, edit);
-            if (Button(new Rect(501, 428, 398, 58), connecting ? "연결 중…" : "입장하기", !connecting && nickname.Trim().Length > 0 && host.Trim().Length > 0))
+            for (int i = 0; i < 3; i++)
+            {
+                string label = i == 0 ? "게스트" : i == 1 ? "로그인" : "회원가입";
+                var rect = new Rect(501 + 135 * i, 140, 127, 45);
+                if (mode == (EntryMode)i)
+                {
+                    Box(rect, Leaf);
+                    Text(rect, label, 21, Ink, true, TextAnchor.MiddleCenter);
+                }
+                else if (Button(rect, label, !connecting))
+                {
+                    mode = (EntryMode)i;
+                    note = password = "";
+                    GUI.FocusControl(null);
+                }
+            }
+            bool guest = mode == EntryMode.Guest;
+            if (guest)
+            {
+                Text(new Rect(504, 213, 340, 25), "닉네임", 16, Fog);
+                nickname = GUI.TextField(new Rect(501, 246, 398, 48), nickname, 20, edit);
+                Text(new Rect(504, 312, 340, 25), "서버 주소", 16, Fog);
+                host = GUI.TextField(new Rect(501, 345, 398, 48), host, 128, edit);
+            }
+            else
+            {
+                Text(new Rect(504, 192, 395, 25), "아이디   영문·숫자·밑줄 3~24자", 16, Fog);
+                loginId = GUI.TextField(new Rect(501, 220, 398, 41), loginId, 24, edit);
+                Text(new Rect(504, 268, 395, 25), "비밀번호   8~64자", 16, Fog);
+                password = GUI.PasswordField(new Rect(501, 296, 398, 41), password, '*', 64, edit);
+                if (mode == EntryMode.Register)
+                {
+                    Text(new Rect(504, 344, 395, 25), "닉네임", 16, Fog);
+                    nickname = GUI.TextField(new Rect(501, 372, 398, 41), nickname, 20, edit);
+                }
+            }
+            string action = guest ? "입장하기" : mode == EntryMode.Login ? "로그인 후 입장" : "가입 후 입장";
+            if (Button(new Rect(501, 428, 398, 58), connecting ? "연결 중…" : action, !connecting))
                 Join();
-            Text(new Rect(501, 495, 401, 68), note, 15, Honey);
+            string hint = guest ? "게스트 전적은 닉네임별로 기록됩니다." : "같은 PC의 서버에 접속합니다.  127.0.0.1";
+            Text(new Rect(501, 495, 401, 68), note.Length > 0 ? note : hint, 15, note.Length > 0 ? Honey : Fog);
             Controls();
         }
 
@@ -474,8 +528,43 @@ namespace AnimalFighter.Client
             }
         }
 
+        void LoadProfile()
+        {
+            board.Close();
+            profileOpen = true;
+            profile = null;
+            board.Refresh(net, Time.unscaledTime, true);
+        }
+
+        void DrawProfile()
+        {
+            board.Draw(profile, maps.Options,
+                (value, x, y, w, h, size, tone, bold) => Text(new Rect(x, y, w, h), value, size, tone switch
+                {
+                    LobbyProfile.Tone.Gold => Honey, LobbyProfile.Tone.Green => Leaf,
+                    LobbyProfile.Tone.Subtle => Fog, _ => Cream
+                }, bold),
+                (x, y, w, h, dark) => Box(new Rect(x, y, w, h), dark ? Ink : Pine));
+            if (Button(new Rect(61, 509, 163, 52), "대기실로")) profileOpen = false;
+            if (board.ShowingDetail)
+            {
+                if (Button(new Rect(246, 509, 110, 52), "이전", board.HasPrevious)) board.Previous();
+                if (Button(new Rect(467, 509, 110, 52), "다음", board.HasNext)) board.Next();
+                if (Button(new Rect(608, 509, 288, 52), "목록으로")) board.Close();
+                return;
+            }
+            for (int i = 0; i < (profile?.Recent?.Length ?? 0); i++)
+                if (Button(new Rect(807, 102 + 82 * i, 78, 44), "기록")) _ = net.Send(board.Open(profile.Recent[i]));
+            if (Button(new Rect(556, 509, 340, 52), "새로고침", profile != null)) LoadProfile();
+        }
+
         void DrawLobby()
         {
+            if (profileOpen)
+            {
+                DrawProfile();
+                return;
+            }
             var mine = Array.Find(room, p => p.Id == me);
             bool mineReady = mine != null && mine.Ready;
             Title($"대기실   /   {room.Length}명 입장 · 정원 {capacity}명");
@@ -520,7 +609,8 @@ namespace AnimalFighter.Client
 
             if (Button(new Rect(55, 498, 145, 57), "나가기"))
                 Leave("");
-            Text(new Rect(221, 495, 320, 62), note, 15, Honey);
+            if (!maps.Open && Button(new Rect(216, 498, 163, 57), "랭킹 · 전적")) LoadProfile();
+            Text(new Rect(385, 495, 162, 62), note, 14, Honey);
             string hint = maps.Open ? "맵을 바꾸면 참가자 전원이 다시 준비해야 합니다." : maps.Current?.Hint;
             if (hint != null)
                 Text(new Rect(52, 590, 854, 43), hint, 16, Fog);

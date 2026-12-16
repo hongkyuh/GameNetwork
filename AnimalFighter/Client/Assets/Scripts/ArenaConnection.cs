@@ -130,9 +130,42 @@ namespace AnimalFighter.Client
     }
 
     [Serializable]
+    public class RankEntry
+    {
+        public string Name;
+        public long Rank, Points;
+        public bool Guest, IsMe;
+    }
+
+    [Serializable]
+    public class RecentMatch
+    {
+        public string MatchId, MapId, Outcome;
+        public long FinishedUnix;
+        public int Rank, Kills, Points;
+        public bool Left;
+        public string Summary(MapInfo[] maps)
+        {
+            string date = DateTimeOffset.FromUnixTimeSeconds(FinishedUnix).LocalDateTime.ToString("MM/dd HH:mm");
+            string map = Array.Find(maps, m => m.Id == MapId)?.Name ?? MapId;
+            string result = Left ? "이탈" : Outcome == "VOID" ? "무효" :
+                Rank == 1 && Outcome == "DRAW" ? "무승부" : Rank + "위";
+            return $"{date}    {map}    {result}";
+        }
+    }
+
+    public enum EntryMode { Guest, Login, Register }
+
+    [Serializable]
     public class Packet
     {
         public string Type, Name, Token, MatchId, MapId, Outcome, Message, Character;
+        public string LoginId, Password;
+        public bool Register, RankOnline, HistoryOnline;
+        public RankEntry[] Top;
+        public RankEntry Mine;
+        public RecentMatch[] Recent;
+        public string[] EventLines;
         public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity, HostId;
         public bool Ready, Fire, Sudden, MapConfirmed;
         public MapInfo[] Maps;
@@ -167,10 +200,17 @@ namespace AnimalFighter.Client
         string snapshot;
         string failure;
         volatile bool closed;
-        public async Task Join(string host, int tcpPort, int udpPort, string name)
+        public async Task Join(string host, int tcpPort, int udpPort, string name,
+            EntryMode mode = EntryMode.Guest, string loginId = "", string password = "")
         {
             try
             {
+                if (mode != EntryMode.Guest)
+                {
+                    host = "127.0.0.1";
+                    if (string.IsNullOrWhiteSpace(loginId) || string.IsNullOrEmpty(password))
+                        throw new IOException("아이디와 비밀번호를 입력하세요.");
+                }
                 var connect = tcp.ConnectAsync(host, tcpPort);
                 if (await Task.WhenAny(connect, Task.Delay(5000)) != connect)
                     throw new IOException("접속 시간이 초과됐습니다.");
@@ -182,7 +222,14 @@ namespace AnimalFighter.Client
                 udp.Connect(host, udpPort);
                 _ = ReadTcp();
                 _ = ReadUdp();
-                await Send(new Packet { Type = "join", Name = name });
+                var request = new Packet { Type = "join", Name = name };
+                if (mode != EntryMode.Guest)
+                {
+                    request.LoginId = loginId.Trim();
+                    request.Password = password;
+                    request.Register = mode == EntryMode.Register;
+                }
+                await Send(request);
             }
             catch (Exception ex)
             {
