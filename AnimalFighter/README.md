@@ -4,7 +4,7 @@
 
 ## Windows에서 두 명으로 플레이하기
 
-1. 제출 ZIP을 풀고 `Build/Server/AnimalFighter.Server.exe`를 실행한다. 한 방의 정원은 4명이다.
+1. 계정과 랭킹까지 확인하려면 아래 [세 DB 실행 방법](#한-pc에서-세-db로-플레이하기)을 따른다. 게스트로 바로 플레이하려면 제출 ZIP을 풀고 `Build/Server/AnimalFighter.Server.exe`를 실행한다. 한 방의 정원은 4명이다.
 2. `Build/Client/AnimalFighter.Client.exe`를 두 번 실행한다. 두 창에서 서로 다른 닉네임으로 같은 서버에 입장한다. 한 PC에서는 주소 `127.0.0.1`을 그대로 쓴다.
 3. 먼저 입장한 사람이 방장이다. 방장은 대기실 오른쪽 위의 `맵 선택`에서 기본맵, 폭풍 초원, 균열 빙판, 폭주 열차 중 하나를 고른다. 이 과정을 건너뛰면 기본맵에서 시작한다.
 4. 각자 캐릭터 카드를 고르고 준비하기를 누른다. 2명 이상이 모여 전원이 준비하면 시작한다. 3명이나 4명이 같이 할 때는 모두 입장한 뒤 준비한다.
@@ -84,18 +84,72 @@
 
 서로 다른 효과를 함께 쓸 수 있다. 같은 종류를 다시 주우면 그 효과의 남은 시간이 5초로 갱신된다.
 
-## 전적 저장과 MySQL
+## 계정과 경기 기록
 
-경기당 결과 파일 하나를 서버 옆 `data/matches/`에 저장한다. 처치당 10점, 단독 승리 시 추가 30점이다. 생존 중 이탈하면 해당 판 점수는 0점이다.
+게스트는 닉네임만 입력하면 플레이할 수 있다. 게스트 전적은 대소문자를 구분하지 않고 같은 이름으로 누적되므로, 개인 전적을 따로 남기려면 계정을 사용한다. 이름이 같은 계정과 게스트는 서로 다른 플레이어로 집계한다.
 
-1. 로컬 MySQL에서 `sql/schema.sql`을 실행한다. DB 이름은 `animal_fighter`다. 이전 버전의 DB를 쓰고 있다면 이 파일을 한 번 더 실행한다. 캐릭터 기록용 `character_id` 열이 추가되고 기존 전적은 여우로 표시된다.
-2. 서버 실행 파일 옆의 `dbsettings.sample.json`을 `dbsettings.json`으로 복사한다. MySQL 주소는 `localhost:3306`으로 두고, 해당 DB에 쓰기 권한이 있는 로컬 계정과 암호를 입력한다. 소스에서 실행할 때는 `Server/dbsettings.json`에 둔다.
-3. 서버를 다시 실행하고 한 판을 끝낸 뒤 아래 SQL로 확인한다. MySQL 연결이 끊긴 동안의 결과는 파일에 남고, 다시 연결되면 서버가 저장을 재시도한다.
+| 저장소 | 기록하는 내용 |
+| --- | --- |
+| MySQL | 계정과 가입일, 캐릭터·맵·아이템 정보, 경기별 참가자와 선택 캐릭터, 최종 순위·킬·남은 HP·탈락 순서·이탈 여부·점수 |
+| Redis | 플레이어별 누적 점수와 닉네임, 점수에 반영한 경기 ID |
+| MongoDB | 한 경기당 문서 하나에 참가자와 피격·탈락·아이템 획득·서든데스·연결 종료·경기 종료 기록 |
+
+서버가 매초 30번 이동과 충돌을 계산한다. 경기 중 위치나 총알은 메모리에서 관리한다. 경기가 끝나면 세 저장소에서 같은 경기 ID를 쓴다. 한 명 처치할 때마다 10점, 단독 승리 시 추가 30점을 얻는다. 생존 중에 이탈하면 해당 판은 0점이다.
+
+### 한 PC에서 세 DB로 플레이하기
+
+1. Windows에 MySQL Server 8.4가 설치되어 있어야 한다. 기본 경로는 `C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqld.exe`다. 다른 설치 위치를 쓰면 아래의 개별 연결 방법을 쓸 수 있다.
+2. 제출 ZIP을 새 폴더에 모두 푼다. ZIP의 `Build/DbTools/`에는 Redis와 MongoDB 실행 파일이 들어 있다. Git에서 소스만 받았다면 [Redis 3.0.504 Windows x64](https://github.com/microsoftarchive/redis/releases/tag/win-3.0.504)의 `redis-server.exe`, `EventLog.dll`과 [MongoDB Community Server 8.0 Windows x64](https://www.mongodb.com/try/download/community)의 `mongod.exe`를 이 폴더에 넣는다. Redis는 같은 PC에서만 사용하는 실습용이다.
+3. 이 폴더의 `Start-Local.cmd`를 실행한다. 별도 서버 창을 미리 열어 두었다면 먼저 종료한다. 전용 데이터 폴더와 빈 포트를 사용하므로 기존 MySQL 서비스의 암호는 필요 없다. 처음에는 DB 초기화가 끝날 때까지 기다린다.
+4. 서버 창에 `로컬 DB 준비 완료`와 게임 포트가 표시되면 `Build/Client/AnimalFighter.Client.exe`를 두 번 연다. 첫 창은 회원가입 후 입장하고 둘째 창은 다른 닉네임으로 입장한다. 아이디는 영문·숫자·밑줄 3~24자, 비밀번호는 8~64자다. 테스트용 비밀번호를 쓴다.
+5. 한 판이 끝나면 대기실의 **랭킹 · 전적**을 누른다. 누적 상위 10명과 내 순위, 최근 5판이 표시된다. 목록은 10초마다 갱신되며 새로고침도 가능하다. 각 경기의 **기록**을 누르면 시간과 서버 틱 순서로 피격과 탈락 과정을 확인할 수 있다.
+6. 종료할 때는 서버 창에서 `Q`를 입력하고 Enter를 누른다. 로컬 DB도 함께 종료된다. 계정과 전적은 기본적으로 `Build/LocalData/`에 보관한다. OneDrive 폴더에서 처음 실행할 때는 동기화를 피하기 위해 `%LOCALAPPDATA%\AnimalFighter\LocalData`를 사용한다. 기존 `Build/LocalData/`가 있으면 그대로 사용한다.
+
+로그인과 회원가입은 서버와 같은 PC에서 `127.0.0.1`로만 접속한다. 비밀번호는 계정별로 생성한 솔트와 PBKDF2-SHA256으로 해시해 저장한다. 게임 TCP 연결에는 TLS가 없으므로 다른 PC에서는 일반 서버의 게스트 입장만 지원한다.
+
+### 각 DB에 직접 연결하기
+
+이미 실행 중인 DB를 사용할 때는 다음 순서대로 설정한다.
+
+1. MySQL에서 [sql/schema.sql](sql/schema.sql)을 실행한다. 기존 스키마에도 다시 실행할 수 있다. 예전 경기는 게스트 전적으로 유지되며 당시 수집하지 않은 시각과 사건은 비워 둔다.
+2. `Build/Server/dbsettings.sample.json`을 같은 폴더의 `dbsettings.json`으로 복사한다. 소스에서 실행할 때는 `Server/dbsettings.json`에 둔다. MySQL 게임 계정에는 `animal_fighter`의 SELECT, INSERT, UPDATE 권한이 필요하다.
+3. MySql, Redis, Mongo 항목을 실제 주소와 인증 정보로 채운 뒤 `Build/Server/AnimalFighter.Server.exe`를 실행한다. 설정을 바꾸면 서버를 재시작한다. 환경 변수 `ANIMALFIGHTER_MYSQL`, `ANIMALFIGHTER_REDIS`, `ANIMALFIGHTER_MONGO`가 각각 파일 설정보다 우선한다. 사용하지 않는 항목은 빈 문자열로 둔다. 실제 접속 정보가 담긴 파일은 공유하지 않는다.
+
+| 항목 | 기본 접속 위치 | 확인할 데이터 |
+| --- | --- | --- |
+| MySql | 127.0.0.1 포트 3306 | `animal_fighter.matches`, `match_players`, `match_results`, `ranking` |
+| Redis | 127.0.0.1 포트 6379 | 정렬 집합 `af:scores`, 닉네임 `af:names`, 반영된 경기 `af:matches` |
+| Mongo | 127.0.0.1 포트 27017 | `animal_fighter.match_logs` |
+
+일반 서버는 `data/matches/`에 경기마다 JSON 한 개를 먼저 저장한다. DB가 응답하지 않으면 다른 저장소에 계속 기록하고 15초 간격으로 다시 시도한다. MySQL과 MongoDB는 각각 `.synced`, `.mongo` 파일로 저장 완료를 표시한다. Redis는 경기 ID를 확인한 뒤 같은 경기의 점수가 두 번 더해지지 않도록 처리한다. 서버를 다시 시작할 때도 해당 데이터 폴더를 유지한다.
+
+### 전적 확인
+
+MySQL에서 최근 경기의 ID를 찾고 참가자별 점수를 조회한다.
 
 ```sql
-SELECT match_id, nickname, character_id, placement, kills, points
-FROM animal_fighter.match_results ORDER BY match_id, placement;
-SELECT * FROM animal_fighter.ranking ORDER BY total_points DESC, nickname;
+USE animal_fighter;
+SELECT m.match_id, m.map_id, p.player_key, r.nickname, r.character_id,
+       r.placement, r.kills, r.remaining_hp, r.elimination_order, r.points
+FROM matches m JOIN match_players p USING (match_id)
+JOIN match_results r USING (match_id, player_id)
+ORDER BY m.finished_utc DESC, r.placement;
+SELECT * FROM ranking ORDER BY total_points DESC, player_key DESC;
+```
+
+Redis CLI에서 상위 10명과 개인 순위를 조회한다. 개인 순위는 반환값에 1을 더하면 화면과 같다.
+
+```text
+ZREVRANGE af:scores 0 9 WITHSCORES
+ZREVRANK af:scores <player_key>
+```
+
+MongoDB 셸에서는 위 경기 ID와 플레이어 키로 사건 목록과 최근 전적을 확인한다.
+
+```javascript
+use animal_fighter
+db.match_logs.findOne({ _id: "<match_id>" }, { events: 1 })
+db.match_logs.find({ "players.playerId": "<player_key>" }, { events: 0 }).sort({ finishedUtc: -1 }).limit(5)
 ```
 
 ## 소스에서 실행하기
@@ -109,7 +163,7 @@ dotnet run --project Client/Standalone
 
 `Client/Assets`에는 Unity 클라이언트도 들어 있다. 제출용 플레이어는 Windows Forms로 실행하며, 두 클라이언트 구현이 같은 패킷 형식을 사용한다.
 
-서버 규칙만 빠르게 확인할 때는 `dotnet run --project Tests/AnimalFighter.MatchChecks.csproj`를 실행한다. 동시 처치, 이탈, 서든데스 전환, 시간 만료, 자기장 피해, 빙판 경로, 열차 운행과 충돌 판정을 검사한다.
+서버 규칙과 저장 형식을 확인할 때는 `dotnet run --project Tests/AnimalFighter.MatchChecks.csproj`를 실행한다. 동시 처치, 이탈, 서든데스 전환, 시간 만료, 자기장 피해, 빙판 경로, 열차 충돌, 탈락 순서, 전투 기록, 비밀번호 해시 검증을 검사한다.
 
 ## 강의 내용 적용
 
@@ -118,5 +172,7 @@ dotnet run --project Client/Standalone
 | TCP 비동기 다중 접속, 4바이트 길이 머리말 | `Server/PacketHelper.cs`, `GameServer.cs`에서 입장·맵 선택·준비·시작·종료를 같은 방에 전달한다. |
 | UDP 위치 동기화와 서버 틱 | 서버가 초당 30회 입력과 충돌을 계산한다. 경기 ID가 다르거나 순서가 뒤진 입력은 걸러낸다. |
 | MySQL 트랜잭션과 저장 큐 | 게임 루프 밖에서 한 판과 참가자 전적을 함께 저장한다. 경기 ID로 중복 반영을 막는다. |
+| Redis Sorted Set | 처치와 승리 점수를 합산해 전체 순위와 개인 순위를 조회한다. |
+| MongoDB 문서와 인덱스 | 경기 ID로 전투 기록을 읽고 플레이어 ID와 종료 시각으로 최근 경기를 찾는다. |
 
 [GitHub 저장소](https://github.com/hongkyuh/GameNetwork)

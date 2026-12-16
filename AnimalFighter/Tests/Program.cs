@@ -48,6 +48,8 @@ shell.Step();
 shell.Input(1, 2, 0, 0, true);
 Advance(shell, 40);
 Check(shell.Players[1].Hp == 70 && !shell.Players[1].Guarded, "등껍질은 두 발 중 한 발의 피해만 10 감소");
+Check(shell.Events.Where(e => e.Kind == "hit").Sum(e => e.Damage) == 30,
+    "등껍질 적용 직후 두 발의 실제 피해 합계는 30");
 shell.Input(1, 3, 0, 0, false);
 Advance(shell, 90);
 Check(shell.Players[1].Guarded, "피격 후 다시 멈추면 등껍질 재충전");
@@ -209,6 +211,41 @@ Check(hp.Tick == 2 * minute && hp.Outcome == "WIN" && hp.Results[0].Id == 1
 CheckRailway();
 CheckStorm();
 CheckIce();
+CheckRecords();
+
+void CheckRecords()
+{
+    Check(sameCharacter.Results.Single(p => p.Id == 12).EliminationOrder == 1 &&
+          sameCharacter.Results.Single(p => p.Id == 54).EliminationOrder == 2 &&
+          sameCharacter.Results[0].EliminationOrder == 0, "이탈한 순서와 생존자 구분");
+    Check(duel.Results.All(p => p.EliminationOrder == 1 && p.OutTick == duel.Tick) &&
+          duel.EndReason == "mutual_elimination", "동시 탈락은 같은 탈락 순서로 저장");
+    Check(clock.Events.Count(e => e.Kind == "sudden_death" && e.Tick == minute) == 1 &&
+          clock.Events.Last() is { Kind: "end", Cause: "time_limit" }, "서든데스 진입과 시간 만료 기록");
+    Check(leave.Events.Select(e => e.Kind).SequenceEqual(new[] { "disconnect", "elimination", "end" })
+          && empty.EndReason == "all_left", "접속 종료와 경기 무효 사유 기록");
+    Check(healing.Events.Last() is { Kind: "pickup", Player: 1, Item: "heal", Heal: 15, Hp: 100 },
+        "회복 아이템을 사용할 때 실제 회복량과 남은 체력을 기록");
+    duel.PlayerIds[1] = "u:" + new string('a', 32);
+    var record = MatchRecord.From(duel);
+    var doc = MatchArchive.Document(record);
+    var events = doc["events"].AsBsonArray;
+    Check(doc["_id"].AsString == duel.MatchId && events.Count == duel.Events.Count &&
+          events.Any(e => e["kind"] == "hit" && e["attackerId"] == duel.PlayerIds[1] &&
+              e["playerId"] == record.KeyFor(2) && e["damage"] == 20 && e["hp"] == 0),
+        "경기 ID와 참가자 ID로 MongoDB 피격 기록을 연결");
+    Check(events.Select(e => e["tick"].AsInt32).SequenceEqual(duel.Events.Select(e => e.Tick)) &&
+          MatchArchive.Describe(doc)[^1].Contains("동시 탈락"), "경기 상세 목록은 서버 틱 순서로 조회");
+    var legacy = new MatchRecord("legacy", "plain", "WIN", DateTime.UtcNow, leave.Results);
+    Check(legacy.KeyFor(1) == PlayerAccount.GuestKey("토끼") &&
+          PlayerAccount.GuestKey("Fox") == PlayerAccount.GuestKey("fox") &&
+          MatchArchive.Document(legacy)["events"].AsBsonArray.Count == 0, "이전 버전의 경기 기록은 게스트 전적으로 읽기");
+    var password = Guid.NewGuid().ToString();
+    var hash = PlayerDatabase.HashPassword(password);
+    Check(hash != PlayerDatabase.HashPassword(password) && PlayerDatabase.Verify(password, hash) &&
+          !PlayerDatabase.Verify(password + "0", hash) && !PlayerDatabase.Verify(password, "invalid"),
+        "같은 비밀번호도 해시가 다르며 올바른 입력만 인증");
+}
 
 void CheckIce()
 {
