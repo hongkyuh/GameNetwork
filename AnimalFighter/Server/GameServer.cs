@@ -24,6 +24,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         public TcpClient Tcp { get; } = tcp;
         public string Name = "";
+        public string PlayerKey = "";
         public string Character = "fox";
         public int Slot;
         public Room? Room;
@@ -51,6 +52,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         var listener = new TcpListener(bind, tcpPort);
         listener.Start();
         Console.WriteLine($"애니멀 파이터 | TCP {tcpPort}, UDP {udpPort} | 최소 {minimumPlayers}명, 정원 {roomCapacity}명");
+        using var syncStop = new CancellationTokenSource();
+        var uploads = store.SynchronizeAsync(syncStop.Token);
         var saves = SaveResultsAsync();
         var loops = new[] { AcceptAsync(listener, running.Token), ReceiveInputsAsync(udp, running.Token), TickAsync(udp, running.Token) };
         try
@@ -71,6 +74,8 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
             {
                 completed.Writer.TryComplete();
                 await saves;
+                syncStop.Cancel();
+                await uploads;
             }
         }
     }
@@ -98,7 +103,33 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
             {
                 var packet = await PacketHelper.ReceiveAsync(stream, ct);
                 if (packet == null) break;
-                lock (gate) HandleRequest(peer, packet);
+                if (packet.Type is "profile" or "timeline")
+                {
+                    lock (gate)
+                        if (peer.Room is not { Game: null }) continue;
+                    var profile = packet.Type == "profile" ? await store.ProfileAsync(peer.PlayerKey, peer.Name)
+                        : await store.TimelineAsync(peer.PlayerKey, packet.MatchId);
+                    peer.Send(PacketHelper.Frame(profile));
+                    continue;
+                }
+                PlayerAccount? account = null;
+                if (packet.Type == "join" && peer.Room == null &&
+                    (packet.Register || !string.IsNullOrEmpty(packet.LoginId) || !string.IsNullOrEmpty(packet.Password)))
+                {
+                    if (!IsLocal(peer.Tcp))
+                    {
+                        Error(peer, "계정은 서버와 같은 PC에서만 사용할 수 있습니다.");
+                        continue;
+                    }
+                    var login = await store.AuthenticateAsync(packet);
+                    if (login.Account == null)
+                    {
+                        Error(peer, login.Error);
+                        continue;
+                    }
+                    account = login.Account;
+                }
+                lock (gate) HandleRequest(peer, packet, account);
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or SocketException or JsonException or OperationCanceledException) { }
@@ -124,11 +155,14 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         }
     }
 
-    private void HandleRequest(Client peer, Wire packet)
+    private static bool IsLocal(TcpClient tcp) =>
+        tcp.Client.RemoteEndPoint is IPEndPoint remote && IPAddress.IsLoopback(remote.Address);
+
+    private void HandleRequest(Client peer, Wire packet, PlayerAccount? account)
     {
         if (packet.Type == "join" && peer.Room == null)
         {
-            var name = (packet.Name ?? "").Trim();
+            var name = account?.Name ?? (packet.Name ?? "").Trim();
             if (name.Length is < 1 or > 20 || name.Any(char.IsControl))
             {
                 Error(peer, "닉네임은 1~20자로 입력해 주세요.");
@@ -146,11 +180,12 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
                 rooms.Add(room);
             }
             peer.Name = name;
+            peer.PlayerKey = account?.Key ?? PlayerAccount.GuestKey(name);
             peer.Room = room;
             // 먼저 들어온 사람이 나가도 남은 사람의 번호는 바뀌지 않는다.
             peer.Slot = Enumerable.Range(1, roomCapacity).First(slot => room.Members.All(p => p.Slot != slot));
             room.Members.Add(peer);
-            peer.Send(PacketHelper.Frame(new { Type = "welcome", peer.Id, peer.Token, Maps = Match.AvailableMaps }));
+            peer.Send(PacketHelper.Frame(new { Type = "welcome", peer.Id, peer.Name, peer.Token, Maps = Match.AvailableMaps }));
             RoomState(room);
             return;
         }
@@ -208,6 +243,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         waiting.Game = match;
         foreach (var member in waiting.Members)
         {
+            match.PlayerIds.Add(member.Id, member.PlayerKey);
             member.Endpoint = null;
             member.LastSequence = -1;
         }
@@ -329,7 +365,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
     {
         await foreach (var game in completed.Reader.ReadAllAsync())
         {
-            try { await store.SaveAsync(game.MatchId, game.MapId, game.Outcome, game.Results); }
+            try { await store.SaveAsync(game); }
             catch (Exception ex) { Console.Error.WriteLine($"[전적 저장 실패] {game.MatchId}: {ex.Message}"); }
         }
     }

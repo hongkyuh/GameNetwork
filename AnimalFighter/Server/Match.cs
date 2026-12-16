@@ -5,6 +5,12 @@ using System.Numerics;
 
 namespace AnimalFighter;
 
+internal sealed record MatchEvent(int Tick, string Kind, int? Player = null, int? Attacker = null,
+    int? Damage = null, int? Hp = null, string? Cause = null, string? Item = null, int? Heal = null)
+{
+    public DateTime TimeUtc { get; init; } = DateTime.UtcNow;
+}
+
 public sealed class Match
 {
     public const int TicksPerSecond = 30;
@@ -84,6 +90,11 @@ public sealed class Match
     public float SafeRadius => MapId == Storm.Id && Sudden
         ? 12f * Math.Max(0, StormClosedTick - Tick) / (StormClosedTick - SuddenTick) : -1;
     public string Outcome { get; private set; } = "";
+    internal DateTime StartedUtc { get; } = DateTime.UtcNow;
+    internal DateTime FinishedUtc { get; private set; }
+    internal string EndReason { get; private set; } = "";
+    internal Dictionary<int, string> PlayerIds { get; } = new();
+    internal List<MatchEvent> Events { get; } = new();
     public bool Finished => Outcome.Length != 0;
     public List<ResultView> Results { get; } = new();
     public List<HitEvent> HitsThisTick { get; } = new();
@@ -154,6 +165,7 @@ public sealed class Match
         PickupsThisTick.Clear();
         if (Finished) return;
         Tick++;
+        if (Tick == SuddenTick) Events.Add(new(Tick, "sudden_death"));
         Train = TrainAtTick();
         if (ice != null)
         {
@@ -174,6 +186,8 @@ public sealed class Match
                 p.Left = true;
                 p.OutTick = Tick;
                 p.Hp = 0;
+                Events.Add(new(Tick, "disconnect", p.Id));
+                Events.Add(new(Tick, "elimination", p.Id, Cause: "disconnect"));
                 continue;
             }
             if (p.Move != Vector2.Zero)
@@ -185,6 +199,8 @@ public sealed class Match
             if (ice != null && ice.IsWater(p.Position))
             {
                 HitsThisTick.Add(new HitEvent { Id = p.Id, X = p.Position.X, Y = p.Position.Y, Damage = p.Hp, Knockout = true });
+                Events.Add(new(Tick, "hit", p.Id, Damage: p.Hp, Hp: 0, Cause: "ice"));
+                Events.Add(new(Tick, "elimination", p.Id, Cause: "ice"));
                 p.Hp = 0;
                 p.OutTick = Tick;
                 continue;
@@ -288,6 +304,7 @@ public sealed class Match
             }
             items.RemoveAt(i);
             PickupsThisTick.Add(new PickupEvent(receiver.Id, item.Kind, item.X, item.Y, receiver.Hp - before));
+            Events.Add(new(Tick, "pickup", receiver.Id, Hp: receiver.Hp, Item: item.Kind, Heal: receiver.Hp - before));
         }
     }
 
@@ -424,35 +441,52 @@ public sealed class Match
         foreach (var p in fighters.Values)
         {
             if (!p.Alive) continue;
-            int damage = p.Hits.Values.Sum();
-            // 한 틱에 여러 발이 맞아도 등껍질은 한 발에만 적용한다.
-            if (p.Guarded && damage > 0)
+            int before = p.Hp;
+            int block = p.Guarded && p.Hits.Count > 0 ? 10 : 0;
+            if (block > 0) p.RestTicks = 0;
+            int? killer = null;
+            string cause = "shot";
+            if (TouchesTrain(p.Position))
             {
-                damage -= 10;
-                p.RestTicks = 0;
+                cause = "train";
+                Events.Add(new(Tick, "hit", p.Id, Damage: p.Hp, Hp: 0, Cause: cause));
+                p.Hp = 0;
             }
-            bool struckByTrain = TouchesTrain(p.Position);
-            if (struckByTrain) damage = p.Hp;
-            bool killedByShot = !struckByTrain && damage >= p.Hp;
-            if (damageTick && InStorm(p.Position))
-                damage += 5;
-            if (damage == 0) continue;
-            int lostHp = Math.Min(p.Hp, damage);
-            p.Hp -= lostHp;
+            else if (p.Hits.Count > 0)
+            {
+                // 동시 피격은 기여도가 높은 순서로 기록하고 방어는 한 번만 적용한다.
+                var hits = p.Hits.OrderByDescending(x => x.Value).ThenBy(x => x.Key).ToArray();
+                foreach (var hit in hits)
+                {
+                    int lost = Math.Min(p.Hp, hit.Value - block);
+                    block = 0;
+                    p.Hp -= lost;
+                    Events.Add(new(Tick, "hit", p.Id, hit.Key, lost, p.Hp, cause));
+                }
+                if (p.Hp == 0)
+                {
+                    killer = hits[0].Key;
+                    fighters[killer.Value].Kills++;
+                }
+            }
+            if (p.Hp > 0 && damageTick && InStorm(p.Position))
+            {
+                cause = "storm";
+                int lost = Math.Min(5, p.Hp);
+                p.Hp -= lost;
+                Events.Add(new(Tick, "hit", p.Id, Damage: lost, Hp: p.Hp, Cause: cause));
+            }
+            p.Hits.Clear();
+            if (before == p.Hp) continue;
             HitsThisTick.Add(new HitEvent
             {
-                Id = p.Id, Damage = lostHp, X = p.Position.X, Y = p.Position.Y, Knockout = p.Hp == 0
+                Id = p.Id, Damage = before - p.Hp, X = p.Position.X, Y = p.Position.Y, Knockout = p.Hp == 0
             });
             if (p.Hp == 0)
             {
                 p.OutTick = Tick;
-                if (killedByShot)
-                {
-                    int killer = p.Hits.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).First().Key;
-                    fighters[killer].Kills++;
-                }
+                Events.Add(new(Tick, "elimination", p.Id, killer, Cause: cause));
             }
-            p.Hits.Clear();
         }
     }
 
@@ -466,6 +500,10 @@ public sealed class Match
         var best = Standing(order[0]);
         int firstPlaces = order.Count(p => Standing(p) == best);
         Outcome = allLeft ? "VOID" : firstPlaces > 1 ? "DRAW" : "WIN";
+        FinishedUtc = DateTime.UtcNow;
+        EndReason = allLeft ? "all_left" : order.All(p => !p.Alive) ? "mutual_elimination" :
+            order.Count(p => p.Alive) == 1 ? "last_alive" : "time_limit";
+        Events.Add(new(Tick, "end", Cause: EndReason));
         int rank = 1;
         for (int i = 0; i < order.Count; i++)
         {
@@ -476,6 +514,8 @@ public sealed class Match
             {
                 Id = p.Id, Slot = p.Slot, Name = p.Name, Character = p.Character, Rank = allLeft ? 0 : rank,
                 Kills = p.Kills, Hp = p.Hp, Left = p.Left,
+                OutTick = p.OutTick,
+                EliminationOrder = p.Alive ? 0 : 1 + order.Count(other => !other.Alive && other.OutTick < p.OutTick),
                 Points = p.Left || allLeft ? 0 : 10 * p.Kills + bonus
             });
         }

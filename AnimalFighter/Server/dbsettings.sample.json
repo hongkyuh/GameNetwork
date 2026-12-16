@@ -1,3 +1,5 @@
 {
-  "MySql": "Server=localhost;Port=3306;Database=animal_fighter;User ID=animal_fighter;Password=;Connection Timeout=3"
+  "MySql": "Server=127.0.0.1;Port=3306;Database=animal_fighter;User ID=animal_fighter;Password=;Connection Timeout=3;Default Command Timeout=5",
+  "Redis": "127.0.0.1:6379,connectTimeout=2000,asyncTimeout=3000",
+  "Mongo": "mongodb://127.0.0.1:27017/animal_fighter"
 }

@@ -4,40 +4,116 @@ using MySqlConnector;
 namespace AnimalFighter;
 
 internal sealed record MatchRecord(string MatchId, string MapId, string Outcome,
-    DateTime FinishedUtc, IReadOnlyList<ResultView> Results);
+    DateTime FinishedUtc, IReadOnlyList<ResultView> Results, DateTime? StartedUtc = null,
+    string? EndReason = null, Dictionary<int, string>? PlayerIds = null, List<MatchEvent>? Events = null)
+{
+    internal static MatchRecord From(Match game) => new(game.MatchId, game.MapId, game.Outcome,
+        game.FinishedUtc, game.Results, game.StartedUtc, game.EndReason, game.PlayerIds, game.Events);
 
-internal sealed class ResultStore
+    // 계정 기능 이전에 저장한 JSON에는 접속 번호와 닉네임만 있다.
+    public string KeyFor(int id) => PlayerIds?.GetValueOrDefault(id)
+        ?? PlayerAccount.GuestKey(Results.Single(p => p.Id == id).Name);
+}
+
+internal sealed class ResultStore : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true, WriteIndented = true };
     private readonly string directory;
-    private readonly string? mysql;
-    private readonly SemaphoreSlim upload = new(1);
+    private readonly PlayerDatabase? mysql;
+    private readonly Leaderboard? redis;
+    private readonly MatchArchive? mongo;
+    private readonly SemaphoreSlim pending = new(1, 1);
 
-    public ResultStore(string dataDirectory)
+    public ResultStore(string dataDirectory, Dictionary<string, string>? local = null)
     {
         directory = Path.GetFullPath(Path.Combine(dataDirectory, "matches"));
         Directory.CreateDirectory(directory);
-        var settings = Path.Combine(AppContext.BaseDirectory, "dbsettings.json");
-        mysql = Environment.GetEnvironmentVariable("ANIMALFIGHTER_MYSQL");
-        if (string.IsNullOrWhiteSpace(mysql) && File.Exists(settings))
+        var file = Path.Combine(AppContext.BaseDirectory, "dbsettings.json");
+        var config = local == null && File.Exists(file)
+            ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) : null;
+        string? Setting(string name)
         {
-            using var config = JsonDocument.Parse(File.ReadAllText(settings));
-            mysql = config.RootElement.GetProperty("MySql").GetString();
+            if (local != null) return local[name];
+            string? value = Environment.GetEnvironmentVariable("ANIMALFIGHTER_" + name.ToUpperInvariant());
+            if (string.IsNullOrWhiteSpace(value)) value = config?.GetValueOrDefault(name);
+            return string.IsNullOrWhiteSpace(value) ? null : value;
         }
+        if (Setting("MySql") is string sql) mysql = new PlayerDatabase(sql);
+        if (Setting("Redis") is string cache) redis = new Leaderboard(cache);
+        if (Setting("Mongo") is string logs) mongo = new MatchArchive(logs);
         Console.WriteLine($"경기 기록: {directory}");
-        if (!string.IsNullOrWhiteSpace(mysql))
-            _ = RetryUploadsAsync();
+        Console.WriteLine($"연동 설정 | MySQL {Status(mysql)} | Redis {Status(redis)} | MongoDB {Status(mongo)}");
+        static string Status(object? db) => db == null ? "미설정" : "사용";
     }
 
-    public async Task SaveAsync(string matchId, string mapId, string outcome, IReadOnlyList<ResultView> results)
+    public async Task<(PlayerAccount? Account, string Error)> AuthenticateAsync(Wire packet)
     {
-        // 경기 ID는 서버가 생성한다. 같은 판을 다시 받아도 최초 결과를 보존한다.
-        if (matchId.Length == 0 || matchId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
-            throw new ArgumentException("잘못된 경기 ID", nameof(matchId));
-        var path = Path.Combine(directory, matchId + ".json");
+        var user = (packet.LoginId ?? "").Trim();
+        string password = packet.Password ?? "";
+        string name = (packet.Name ?? "").Trim();
+        if (mysql == null) return (null, "계정을 사용하려면 서버에 MySQL을 설정하세요.");
+        if (user.Length is < 3 or > 24 || user.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_'))
+            return (null, "아이디는 영문, 숫자, 밑줄로 3~24자입니다.");
+        if (password.Length is < 8 or > 64) return (null, "비밀번호는 8~64자로 입력하세요.");
+        if (packet.Register && (name.Length is < 1 or > 20 || name.Any(char.IsControl)))
+            return (null, "닉네임은 1~20자로 입력해 주세요.");
+        try
+        {
+            var account = await mysql.SignInAsync(user, password, name, packet.Register);
+            return (account, account == null ? "아이디 또는 비밀번호를 확인하세요." : "");
+        }
+        catch (MySqlException e) when (e.Number == 1062) { return (null, "이미 사용 중인 아이디 또는 닉네임입니다."); }
+        catch (Exception e)
+        {
+            Report("MySQL", e);
+            return (null, "계정 접속 실패. MySQL 연결과 테이블을 확인하세요.");
+        }
+    }
+
+    public async Task<object> ProfileAsync(string key, string name)
+    {
+        var rankTask = redis == null ? null : ReadAsync("Redis", redis.ReadAsync(key, name));
+        var logTask = mongo == null ? null : ReadAsync("MongoDB", mongo.RecentAsync(key));
+        var board = rankTask == null ? null : await rankTask;
+        var history = logTask == null ? null : await logTask;
+        return new
+        {
+            Type = "profile", RankOnline = board != null, HistoryOnline = history != null,
+            Top = board?.Top ?? [], Mine = board?.Mine, Recent = history ?? []
+        };
+    }
+
+    public async Task<object> TimelineAsync(string key, string matchId)
+    {
+        string[]? lines = null;
+        if (mongo != null && matchId is { Length: > 0 and <= 64 })
+        {
+            try { lines = await mongo.TimelineAsync(key, matchId); }
+            catch (Exception e) { Report("MongoDB", e); }
+        }
+        string message = lines switch
+        {
+            null => "경기 기록을 불러올 수 없습니다.",
+            { Length: 0 } => "상세 기록이 없는 경기입니다.",
+            _ => ""
+        };
+        return new { Type = "timeline", MatchId = matchId, EventLines = lines ?? [], Message = message };
+    }
+
+    private static async Task<T?> ReadAsync<T>(string db, Task<T> query) where T : class
+    {
+        try { return await query; }
+        catch (Exception e) { Report(db, e); return null; }
+    }
+
+    public async Task SaveAsync(Match game)
+    {
+        var record = MatchRecord.From(game);
+        if (record.MatchId.Length == 0 || record.MatchId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+            throw new ArgumentException("잘못된 경기 ID");
+        var path = Path.Combine(directory, record.MatchId + ".json");
         if (!File.Exists(path))
         {
-            var record = new MatchRecord(matchId, mapId, outcome, DateTime.UtcNow, results);
             var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -47,75 +123,65 @@ internal sealed class ResultStore
             }
             finally { File.Delete(temp); }
         }
+        if (pending.CurrentCount == 0) pending.Release();
+    }
+
+    // 한 저장소가 응답하지 않아도 다음 경기의 JSON 저장과 나머지 두 저장소는 계속 처리한다.
+    public async Task SynchronizeAsync(CancellationToken stop)
+    {
+        if (mysql == null && redis == null && mongo == null) return;
+        while (!stop.IsCancellationRequested)
+        {
+            try { await pending.WaitAsync(TimeSpan.FromSeconds(15), stop); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+            await FlushAsync();
+        }
         await FlushAsync();
     }
 
-    private async Task RetryUploadsAsync()
+    private async Task FlushAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
-        do { await FlushAsync(); } while (await timer.WaitForNextTickAsync());
+        var jobs = new List<Task>();
+        if (mysql != null) jobs.Add(UploadAsync("MySQL", ".synced", mysql.SaveAsync));
+        if (mongo != null) jobs.Add(UploadAsync("MongoDB", ".mongo", mongo.SaveAsync));
+        if (redis != null) jobs.Add(UploadAsync("Redis", null, redis.SaveAsync));
+        await Task.WhenAll(jobs);
     }
 
-    public async Task FlushAsync()
+    private async Task UploadAsync(string db, string? extension, Func<MatchRecord, Task> save)
     {
-        if (string.IsNullOrWhiteSpace(mysql)) return;
-        await upload.WaitAsync();
         try
         {
+            if (extension == null) await redis!.CheckCacheAsync();
             foreach (var file in Directory.EnumerateFiles(directory, "*.json"))
             {
-                var marker = Path.ChangeExtension(file, ".synced");
-                if (File.Exists(marker)) continue;
-                var match = JsonSerializer.Deserialize<MatchRecord>(await File.ReadAllTextAsync(file), Json)
-                    ?? throw new InvalidDataException("경기 기록을 읽을 수 없습니다.");
-                await WriteMySqlAsync(match);
-                await File.WriteAllTextAsync(marker, "");
+                var marker = Path.ChangeExtension(file, extension);
+                if (extension == null ? redis!.Contains(Path.GetFileNameWithoutExtension(file)) : File.Exists(marker)) continue;
+                MatchRecord? record;
+                try { record = JsonSerializer.Deserialize<MatchRecord>(await File.ReadAllTextAsync(file), Json); }
+                catch (JsonException) { record = null; }
+                if (record?.Results is not { Count: >= 2 and <= 4 } || record.MatchId != Path.GetFileNameWithoutExtension(file))
+                {
+                    Console.Error.WriteLine($"경기 기록 형식 확인: {Path.GetFileName(file)}");
+                    continue;
+                }
+                await save(record);
+                if (extension != null) await File.WriteAllTextAsync(marker, "");
             }
         }
-        catch (Exception e) when (e is IOException or MySqlException or JsonException or InvalidDataException)
-        {
-            Console.Error.WriteLine($"MySQL 저장 대기: {e.Message}");
-        }
-        finally { upload.Release(); }
+        catch (Exception e) { Report(db, e); }
     }
 
-    private async Task WriteMySqlAsync(MatchRecord match)
+    private static void Report(string db, Exception error)
     {
-        // 9주차 MatchRepository처럼 경기와 참가자 전적을 한 트랜잭션으로 저장한다.
-        await using var db = new MySqlConnection(mysql);
-        await db.OpenAsync();
-        await using var tx = await db.BeginTransactionAsync();
-        using var header = new MySqlCommand("""
-            INSERT INTO matches (match_id, map_id, outcome, finished_utc)
-            VALUES (@id, @map, @outcome, @time)
-            """, db, tx);
-        header.Parameters.AddWithValue("@id", match.MatchId);
-        header.Parameters.AddWithValue("@map", match.MapId);
-        header.Parameters.AddWithValue("@outcome", match.Outcome);
-        header.Parameters.AddWithValue("@time", match.FinishedUtc);
-        try { await header.ExecuteNonQueryAsync(); }
-        catch (MySqlException e) when (e.Number == 1062)
-        {
-            await tx.RollbackAsync();
-            return;
-        }
-        foreach (var player in match.Results)
-        {
-            using var result = new MySqlCommand("""
-                INSERT INTO match_results (match_id, player_id, nickname, character_id, placement, kills, remaining_hp, points, disconnected)
-                VALUES (@id, @player, @name, @character, @rank, @kills, @hp, @points, @left)
-                """, db, tx);
-            result.Parameters.AddWithValue("@id", match.MatchId);
-            result.Parameters.AddWithValue("@player", player.Id);
-            result.Parameters.AddWithValue("@name", player.Name);
-            result.Parameters.AddWithValue("@character", player.Character);
-            result.Parameters.AddWithValue("@rank", player.Rank);
-            result.Parameters.AddWithValue("@kills", player.Kills);
-            result.Parameters.AddWithValue("@hp", player.Hp);
-            result.Parameters.AddWithValue("@points", player.Points);
-            result.Parameters.AddWithValue("@left", player.Left);
-            await result.ExecuteNonQueryAsync();
-        }
-        await tx.CommitAsync();
+        string detail = error is MySqlException sql ? $"MySQL {sql.Number}" : error.GetType().Name;
+        Console.Error.WriteLine($"[{db}] 연결 또는 처리 대기 ({detail})");
+    }
+
+    public void Dispose()
+    {
+        redis?.Dispose();
+        mongo?.Dispose();
+        pending.Dispose();
     }
 }

@@ -33,6 +33,7 @@ public sealed class HitEvent
 public sealed class ResultView
 {
     public int Id, Slot, Rank, Kills, Hp, Points;
+    public int OutTick = -1, EliminationOrder;
     public string Character = "fox";
     public string Name = "";
     public bool Left;
@@ -44,6 +45,8 @@ public sealed class Wire
     public string Character = "";
     public string Type = "", Name = "", Token = "", MatchId = "", MapId = "";
     public string Outcome = "", Message = "";
+    public string LoginId = "", Password = "";
+    public bool Register;
     public int Id, Required, Seq, Dx, Dy, Tick, Remaining;
     public bool Ready, Fire, Sudden;
     public float SafeRadius = -1;
