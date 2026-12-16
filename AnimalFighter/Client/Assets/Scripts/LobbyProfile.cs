@@ -79,15 +79,15 @@ namespace AnimalFighter.Client
                 var row = top[i];
                 int y = 86 + 41 * i;
                 panel(60, y, 422, 37, row.IsMe);
-                text(row.Rank + "위", 72, y, 54, 37, 17, i < 3 ? Tone.Gold : Tone.Subtle, true);
-                var name = row.Name.Length > 12 ? row.Name.Substring(0, 12) + "…" : row.Name;
-                text(name, 127, y, 210, 37, 16, row.IsMe ? Tone.Green : Tone.Normal, true);
+                text((row.Tied ? "공동 " : "") + row.Rank + "위", 70, y, 79, 37, row.Tied ? 14 : 17, row.Rank <= 3 ? Tone.Gold : Tone.Subtle, true);
+                var name = row.Name.Length > 10 ? row.Name.Substring(0, char.IsHighSurrogate(row.Name[9]) ? 9 : 10) + "…" : row.Name;
+                text(name, 151, y, 180, 37, 16, row.IsMe ? Tone.Green : Tone.Normal, true);
                 if (row.Guest) text("게스트", 332, y, 52, 37, 13, Tone.Subtle);
                 text(row.Points + "점", 390, y, 90, 37, 16, Tone.Gold, true);
             }
             var mine = data.Mine;
             string personal = !data.RankOnline ? "내 순위 조회 불가" : mine == null || mine.Rank == 0
-                ? "내 순위    첫 경기 대기 중" : $"내 순위    {mine.Rank}위     {mine.Points}점";
+                ? "내 순위    첫 경기 대기 중" : $"내 순위    {(mine.Tied ? "공동 " : "")}{mine.Rank}위     {mine.Points}점";
             text(personal, 243, 509, 305, 52, 18, Tone.Green, true);
 
             var recent = data.Recent ?? Array.Empty<RecentMatch>();

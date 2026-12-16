@@ -71,7 +71,8 @@ sealed class ArenaWindow : Form
     readonly Dictionary<string, Bitmap> flashes = CharacterArt.Ids.ToDictionary(key => key, key => CreatePortrait(key, true));
     readonly CombatFeedback feedback = new CombatFeedback();
     readonly Stream hitAudio = typeof(ArenaWindow).Assembly.GetManifestResourceStream("AnimalFighter.Hit.wav");
-    readonly SoundPlayer hitSound;
+    readonly Stream knockoutAudio = typeof(ArenaWindow).Assembly.GetManifestResourceStream("AnimalFighter.Knockout.wav");
+    readonly SoundPlayer hitSound, knockoutSound;
     readonly StringFormat center = new()
     {
         Alignment = StringAlignment.Center,
@@ -104,7 +105,7 @@ sealed class ArenaWindow : Form
     long nextSend, previousFrame;
     int lastHitTick = -1;
     int lastPickupTick = -1;
-    double showResultAt;
+    double showResultAt, resultStarted;
     double Now => elapsed.Elapsed.TotalSeconds;
     float ScaleFactor => Math.Min(ClientSize.Width / (float)WidthUnits, ClientSize.Height / (float)HeightUnits);
 
@@ -116,6 +117,8 @@ sealed class ArenaWindow : Form
     {
         if (hitAudio != null)
             hitSound = new SoundPlayer(hitAudio);
+        if (knockoutAudio != null)
+            knockoutSound = new SoundPlayer(knockoutAudio);
         string Arg(string key, string fallback)
         {
             int i = Array.IndexOf(args, key);
@@ -480,6 +483,11 @@ sealed class ArenaWindow : Form
 
         string snapshot = connection.TakeSnapshot();
         if (view == View.Lobby && profileOpen && profile != null) board.Refresh(connection, Now);
+        if (view == View.Result && (Now - resultStarted < .65 || feedback.Notices.Count > 0))
+        {
+            feedback.Prune(Now);
+            Invalidate();
+        }
         if (view != View.Game)
             return;
         double seconds = Now;
@@ -491,6 +499,7 @@ sealed class ArenaWindow : Form
             if (seconds >= showResultAt)
             {
                 showResultAt = 0;
+                resultStarted = seconds;
                 view = View.Result;
                 LayoutScreen();
             }
@@ -526,7 +535,7 @@ sealed class ArenaWindow : Form
             positions[p.Id] = current;
         }
 
-        if (now >= nextSend)
+        if (feedback.Countdown == 0 && now >= nextSend)
         {
             nextSend = now + 33;
             int Axis(Keys a, Keys b) => held.Contains(a) || held.Contains(b) ? 1 : 0;
@@ -564,7 +573,16 @@ sealed class ArenaWindow : Form
                 if (LocalMember?.Character == pendingCharacter) pendingCharacter = null;
                 if (LocalMember?.Ready == pendingReady) pendingReady = null;
                 break;
+            case "cancelStart":
+                if (view != View.Game || p.MatchId != matchId || feedback.Countdown == 0) return;
+                view = View.Lobby;
+                notice = p.Message;
+                feedback.Reset();
+                held.Clear();
+                break;
+            case "countdown":
             case "start":
+                if (view != View.Game || p.MatchId != matchId) held.Clear();
                 profileOpen = false;
                 maps.Close();
                 pendingReady = null;
@@ -583,12 +601,11 @@ sealed class ArenaWindow : Form
                 lastPickupTick = -1;
                 collected.Clear();
                 showResultAt = 0;
-                feedback.Reset();
+                feedback.Reset(p.Countdown, Now);
                 fighters = p.Players ?? Array.Empty<Player>();
                 obstacles = p.Obstacles ?? Array.Empty<Obstacle>();
                 items = p.Items ?? Array.Empty<Pickup>();
                 bullets = Array.Empty<Bullet>();
-                held.Clear();
                 positions.Clear();
                 previousFrame = elapsed.ElapsedMilliseconds;
                 nextSend = 0;
@@ -606,10 +623,9 @@ sealed class ArenaWindow : Form
                 {
                     lastHitTick = p.Tick;
                     double received = Now;
-                    foreach (var hit in p.Hits)
-                        feedback.Hit(hit, received);
-                    if (ContainsFocus && p.Hits.Length > 0)
-                        PlayHitSound();
+                    bool scored = feedback.Record(p, fighters, id, received);
+                    if (ContainsFocus && (scored || p.Hits.Length > 0))
+                        PlayImpactSound(scored);
                     Invalidate();
                 }
                 return;
@@ -623,11 +639,12 @@ sealed class ArenaWindow : Form
                 outcome = p.Outcome;
                 held.Clear();
                 double ended = Now;
-                foreach (var hit in feedback.Impacts)
-                    if (hit.Knockout && hit.Age(ended) < .30f)
-                        showResultAt = Math.Max(showResultAt, ended + .30 - hit.Age(ended));
+                showResultAt = feedback.ShowUntil > ended ? feedback.ShowUntil : 0;
                 if (showResultAt == 0)
+                {
+                    resultStarted = ended;
                     view = View.Result;
+                }
                 else
                 {
                     bullets = Array.Empty<Bullet>();
@@ -657,9 +674,9 @@ sealed class ArenaWindow : Form
         LayoutScreen();
     }
 
-    void PlayHitSound()
+    void PlayImpactSound(bool scored)
     {
-        try { hitSound?.Play(); }
+        try { (scored ? knockoutSound : hitSound)?.Play(); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
         {
             // 오디오 출력에 실패해도 경기와 화면 갱신은 계속한다.
@@ -795,13 +812,14 @@ sealed class ArenaWindow : Form
             return;
         }
 
+        if (view == View.Result)
+        {
+            RoundUI(g).Results(scores, id, outcome, feedback, Now, resultStarted);
+            return;
+        }
         Caption(g, "ANIMAL FIGHTER", 54, 26, 800, 66, 46, Cream, true);
-        string title = view == View.Connect ? "애니멀 파이터   /   온라인 배틀로얄" : "경기 결과";
-        Caption(g, title, 57, 91, 800, 38, 20, Fog);
-        if (view == View.Connect)
-            DrawConnect(g);
-        else
-            DrawResult(g);
+        Caption(g, "애니멀 파이터   /   온라인 배틀로얄", 57, 91, 800, 38, 20, Fog);
+        DrawConnect(g);
         Caption(g, "WASD / 방향키    이동·조준           SPACE    기본 공격", 57, 579, 824, 48, 16, Fog);
     }
 
@@ -991,6 +1009,7 @@ sealed class ArenaWindow : Form
     void DrawGame(Graphics g)
     {
         double now = Now;
+        var ui = RoundUI(g);
         bool finalSeconds = sudden && remaining <= 10;
         float pulse = sudden ? feedback.Pulse(now, remaining) : 0;
         Color clockColor = finalSeconds ? Ember : sudden ? Gold : Cream;
@@ -1025,6 +1044,7 @@ sealed class ArenaWindow : Form
             Caption(g, FieldArt.StormLabel(safeRadius, remaining, outside), 310, 17, 340, 46, 20, Color.White, true, true);
         }
 
+        ui.DrawNotices(feedback, now);
         foreach (var item in items)
         {
             if (!itemIcons.TryGetValue(item.Kind, out var icon)) continue;
@@ -1056,6 +1076,7 @@ sealed class ArenaWindow : Form
             if (dir.LengthSquared() > 0)
                 dir = System.Numerics.Vector2.Normalize(dir);
             Fill(g, new RectangleF(o.X + 21 * dir.X - 2, o.Y - 21 * dir.Y - 2, 5, 5), p.Id == id ? Gold : Cream);
+            if (showResultAt == 0) ui.Flash(p, o.X, o.Y, tick);
             Fill(g, new RectangleF(o.X - 20, o.Y - 33, 40, 6), Ink);
             Fill(g, new RectangleF(o.X - 19, o.Y - 32, 38 * Math.Clamp(p.Hp / 100f, 0, 1), 4), PlayerColor(p.Slot));
             tags.Add(p, p.Id == id, o.X, o.Y, g.MeasureString(p.Name, Face(14, true)).Width);
@@ -1078,11 +1099,18 @@ sealed class ArenaWindow : Form
             DrawSuddenIntro(g, feedback.Intro(now));
         }
         float ownHit = 0;
+        foreach (var notice in feedback.Notices)
+        {
+            var at = Point(notice.Event.X, notice.Event.Y);
+            ui.Burst(notice, now, at.X, at.Y);
+        }
         foreach (var hit in feedback.Impacts)
         {
             float age = hit.Age(now);
             if (hit.Id == id) ownHit = Math.Max(ownHit, 1 - age / .24f);
-            DrawImpact(g, Point(hit.X, hit.Y), age, hit.Damage, hit.Knockout, hit.Id == id);
+            var at = Point(hit.X, hit.Y);
+            DrawImpact(g, at, age, hit.Damage, hit.Knockout, hit.Id == id);
+            if (hit.MyHit) ui.HitMarker(at.X, at.Y, age, hit.Knockout);
         }
         if (ownHit > 0) DrawHitCorners(g, ownHit);
         foreach (var entry in collected)
@@ -1090,8 +1118,10 @@ sealed class ArenaWindow : Form
 
         int hp = player?.Hp ?? 0;
         if (hp > 0) DrawBuffs(g, player);
-        Caption(g, hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중", 60, 589, 490, 48, 20, ownHit > 0 ? Ember : hp > 0 ? Cream : Gold, true);
-        Caption(g, $"생존   {tags.Count} / {fighters.Length}", 713, 589, 183, 48, 19, Fog, false, true);
+        string status = showResultAt > 0 ? "경기 종료" : hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중";
+        Caption(g, status, 60, 589, 188, 48, 20, ownHit > 0 ? Ember : hp > 0 ? Cream : Gold, true);
+        Caption(g, $"생존  {tags.Count}/{fighters.Length}", 800, 590, 106, 44, 17, Fog, true, true);
+        ui.Hud(feedback, player?.Kills ?? 0, now);
     }
 
     void DrawTags(Graphics g)
@@ -1196,29 +1226,14 @@ sealed class ArenaWindow : Form
         }
     }
 
-    void DrawResult(Graphics g)
-    {
-        var winner = Array.Find(scores, s => s.Rank == 1);
-        string result = outcome == "DRAW" ? "무승부" : outcome == "VOID" ? "경기 무효" : winner?.Name + " 승리";
-        Caption(g, result, 57, 137, 840, 75, 46, Gold, true);
-        Caption(g, "순위     참가자", 62, 219, 424, 34, 17, Fog);
-        Caption(g, "처치", 510, 219, 120, 34, 17, Fog, false, true);
-        Caption(g, "체력", 642, 219, 120, 34, 17, Fog, false, true);
-        Caption(g, "점수", 774, 219, 117, 34, 17, Fog, false, true);
-        for (int i = 0; i < scores.Length; i++)
-        {
-            var v = scores[i];
-            float y = 260 + i * 49;
-            Fill(g, new RectangleF(60, y, 836, 45), Pine);
-            Caption(g, v.Rank > 0 ? v.Rank + "위" : "—", 72, y, 69, 45, 18, Cream, true);
-            DrawNumber(g, v.Slot, 135, y + 10, 25);
-            DrawAvatar(g, new RectangleF(172, y + 4, 37, 37), v.Character, v.Slot);
-            Caption(g, v.Name + (v.Id == id ? " (나)" : "") + (v.Left ? " · 이탈" : ""), 217, y, 293, 45, 18, v.Id == id ? Gold : Cream);
-            Caption(g, v.Kills.ToString(), 510, y, 120, 45, 18, Cream, false, true);
-            Caption(g, v.Hp.ToString(), 642, y, 120, 45, 18, Cream, false, true);
-            Caption(g, "+" + v.Points, 774, y, 117, 45, 19, Leaf, true, true);
-        }
-    }
+    static Color Tint(int rgb, float opacity) =>
+        Color.FromArgb(Math.Clamp((int)(opacity * 255), 0, 255), TileColor(rgb));
+
+    RoundDisplay RoundUI(Graphics g) => new(
+        (x, y, w, h, rgb, alpha) => Fill(g, new RectangleF(x, y, w, h), Tint(rgb, alpha)),
+        (value, x, y, w, h, size, rgb, bold, centered, alpha) =>
+            Caption(g, value, x, y, w, h, size, Tint(rgb, alpha), bold, centered),
+        (s, x, y, size) => DrawAvatar(g, new RectangleF(x, y, size, size), s.Character, s.Slot));
 
     protected override void Dispose(bool disposing)
     {
@@ -1246,6 +1261,8 @@ sealed class ArenaWindow : Form
                 flash.Dispose();
             hitSound?.Dispose();
             hitAudio?.Dispose();
+            knockoutSound?.Dispose();
+            knockoutAudio?.Dispose();
             foreach (var face in fonts.Values)
                 face.Dispose();
             left.Dispose();

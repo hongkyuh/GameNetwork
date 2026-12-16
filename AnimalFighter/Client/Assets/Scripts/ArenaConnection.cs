@@ -19,6 +19,7 @@ namespace AnimalFighter.Client
         public const float BuffDurationTicks = 5 * 30;
         public string Character;
         public int Id, Slot, Hp, Dx, Dy;
+        public int Kills, ShotTick, ShotDx, ShotDy;
         public int SpeedTicks, RapidTicks, LargeTicks;
         public string Name;
         public float X, Y;
@@ -117,14 +118,23 @@ namespace AnimalFighter.Client
     public class HitEvent
     {
         public int Id, Damage;
+        public int[] Attackers;
         public float X, Y;
         public bool Knockout;
     }
 
     [Serializable]
+    public class Elimination
+    {
+        public int Id, KillerId;
+        public float X, Y;
+        public string Cause;
+    }
+
+    [Serializable]
     public class Score
     {
-        public int Id, Slot, Rank, Kills, Hp, Points;
+        public int Id, Slot, Rank, Kills, Hp, Points, KillPoints, WinBonus;
         public string Name, Character;
         public bool Left;
     }
@@ -134,7 +144,7 @@ namespace AnimalFighter.Client
     {
         public string Name;
         public long Rank, Points;
-        public bool Guest, IsMe;
+        public bool Guest, IsMe, Tied;
     }
 
     [Serializable]
@@ -166,7 +176,7 @@ namespace AnimalFighter.Client
         public RankEntry Mine;
         public RecentMatch[] Recent;
         public string[] EventLines;
-        public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity, HostId;
+        public int Id, Seq, Dx, Dy, Tick, Remaining, Required, Capacity, HostId, Countdown;
         public bool Ready, Fire, Sudden, MapConfirmed;
         public MapInfo[] Maps;
         public TrainView Train;
@@ -178,6 +188,7 @@ namespace AnimalFighter.Client
         public Pickup[] Items;
         public PickupEvent[] Pickups;
         public HitEvent[] Hits;
+        public Elimination[] Eliminations;
         public Score[] Results;
 #if UNITY_5_3_OR_NEWER
         public static Packet Read(string json) => JsonUtility.FromJson<Packet>(json);

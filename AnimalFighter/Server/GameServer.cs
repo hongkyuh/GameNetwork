@@ -240,6 +240,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
 
         var roster = waiting.Members.Select(p => (p.Id, p.Name, p.Character, p.Slot)).ToList();
         var match = new Match(Guid.NewGuid().ToString("N"), roster, waiting.Map.Id);
+        match.BeginCountdown();
         waiting.Game = match;
         foreach (var member in waiting.Members)
         {
@@ -247,12 +248,18 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
             member.Endpoint = null;
             member.LastSequence = -1;
         }
-        Broadcast(waiting, new
+        SendStart(waiting, match);
+    }
+
+    private static void SendStart(Room room, Match match)
+    {
+        Broadcast(room, new
         {
-            Type = "start", RoomId = waiting.Id, match.MatchId, match.MapId, match.Tick,
+            Type = match.Countdown > 0 ? "countdown" : "start", RoomId = room.Id, match.Countdown, match.MatchId, match.MapId, match.Tick,
             match.Remaining, match.Players, match.SafeRadius, match.Obstacles, match.Items, match.Ice
         });
-        Console.WriteLine($"[시작] 방 {waiting.Id}, {match.MatchId}, {waiting.Members.Count}명");
+        if (match.Countdown == 0)
+            Console.WriteLine($"[시작] 방 {room.Id}, {match.MatchId}, {room.Members.Count}명");
     }
 
     private void Leave(Client peer)
@@ -260,6 +267,11 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
         clients.Remove(peer.Id);
         if (peer.Room is not { } room) return;
         room.Members.Remove(peer);
+        if (room.Game is { Countdown: > 0 } pending)
+        {
+            room.Game = null;
+            Broadcast(room, new { Type = "cancelStart", pending.MatchId, Message = "참가자가 나가 시작이 취소됐습니다." });
+        }
         if (room.Game != null)
         {
             // 시작 명단은 Match가 보관한다. 접속을 끊은 사람도 결과에 남는다.
@@ -304,7 +316,7 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
             lock (gate)
             {
                 if (!clients.TryGetValue(packet.Id, out var peer) || peer.Token != packet.Token ||
-                    peer.Room?.Game is not { } game || packet.MatchId != game.MatchId || packet.Seq <= peer.LastSequence) continue;
+                    peer.Room?.Game is not { Countdown: 0 } game || packet.MatchId != game.MatchId || packet.Seq <= peer.LastSequence) continue;
                 peer.Endpoint = input.RemoteEndPoint;
                 peer.LastSequence = packet.Seq;
                 game.Input(peer.Id, packet.Seq, Math.Sign(packet.Dx), Math.Sign(packet.Dy), packet.Fire);
@@ -323,11 +335,18 @@ internal sealed class GameServer(int minimumPlayers, int roomCapacity, ResultSto
                 foreach (var room in rooms.ToArray())
                 {
                     if (room.Game is not { } game) continue;
+                    int before = game.Countdown;
                     game.Step();
+                    if (before > 0)
+                    {
+                        if (before != game.Countdown) SendStart(room, game);
+                        continue;
+                    }
                     if (game.PickupsThisTick.Count > 0)
                         Broadcast(room, new { Type = "pickup", game.MatchId, game.Tick, Pickups = game.PickupsThisTick });
-                    if (game.HitsThisTick.Count > 0)
-                        Broadcast(room, new { Type = "hit", game.MatchId, game.Tick, Hits = game.HitsThisTick });
+                    if (game.HitsThisTick.Count > 0 || game.EliminationsThisTick.Count > 0)
+                        Broadcast(room, new { Type = "hit", game.MatchId, game.Tick,
+                            Hits = game.HitsThisTick, Eliminations = game.EliminationsThisTick });
                     if (game.Finished)
                     {
                         Finish(room, game);

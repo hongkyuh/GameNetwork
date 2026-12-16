@@ -2,7 +2,7 @@ using StackExchange.Redis;
 
 namespace AnimalFighter;
 
-internal sealed record RankEntry(string Name, long Rank, long Points, bool Guest, bool IsMe);
+internal sealed record RankEntry(string Name, long Rank, long Points, bool Guest, bool IsMe, bool Tied);
 internal sealed record Standings(RankEntry[] Top, RankEntry? Mine);
 
 internal sealed class Leaderboard : IDisposable
@@ -54,19 +54,40 @@ internal sealed class Leaderboard : IDisposable
     public async Task<Standings> ReadAsync(string key, string name)
     {
         var db = (await connection.Value).GetDatabase();
-        var snapshot = db.CreateTransaction();
-        var top = snapshot.SortedSetRangeByRankWithScoresAsync(Scores, 0, 9, Order.Descending);
-        var rank = snapshot.SortedSetRankAsync(Scores, key, Order.Descending);
-        var points = snapshot.SortedSetScoreAsync(Scores, key);
-        if (!await snapshot.ExecuteAsync()) throw new InvalidOperationException("순위 조회 실패");
-        var rows = await top;
-        if (rows.Length == 0) return new Standings([], null);
-        var names = await db.HashGetAsync(Names, rows.Select(x => x.Element).ToArray());
-        var entries = rows.Select((row, i) => new RankEntry(names[i].ToString(), i + 1, (long)row.Score,
-            row.Element.ToString().StartsWith("g:"), row.Element == key)).ToArray();
-        var mine = await rank is long index && await points is double score
-            ? new RankEntry(name, index + 1, (long)score, key.StartsWith("g:"), true) : null;
-        return new Standings(entries, mine);
+        // 동점자는 같은 순위다. 10번째에서 동점이 잘려도 ID가 작은 사람부터 표시한다.
+        const string read = """
+            local top = {}
+            local leaders = redis.call('ZREVRANGE', KEYS[1], 0, 9, 'WITHSCORES')
+            while #top < #leaders / 2 do
+                local points = leaders[2 * #top + 2]
+                local rank = #top + 1
+                local count = redis.call('ZCOUNT', KEYS[1], points, points)
+                local ids = redis.call('ZRANGEBYSCORE', KEYS[1], points, points, 'LIMIT', 0, 10 - #top)
+                for _, id in ipairs(ids) do
+                    local name = redis.call('HGET', KEYS[2], id) or ''
+                    table.insert(top, {id, name, rank, points, count})
+                end
+            end
+            local mine = {}
+            local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
+            if score then
+                local rank = redis.call('ZCOUNT', KEYS[1], '(' .. score, '+inf') + 1
+                mine = {rank, score, redis.call('ZCOUNT', KEYS[1], score, score)}
+            end
+            return {top, mine}
+            """;
+        var result = (RedisResult[])(await db.ScriptEvaluateAsync(read, [Scores, Names], [key]))!;
+        var entries = new List<RankEntry>();
+        foreach (var item in (RedisResult[])result[0]!)
+        {
+            var row = (RedisResult[])item!;
+            string id = row[0].ToString();
+            entries.Add(new(row[1].ToString(), (long)row[2], (long)row[3], id.StartsWith("g:"), id == key, (long)row[4] > 1));
+        }
+        var me = (RedisResult[])result[1]!;
+        var mine = me.Length == 0 ? null :
+            new RankEntry(name, (long)me[0], (long)me[1], key.StartsWith("g:"), true, (long)me[2] > 1);
+        return new Standings(entries.ToArray(), mine);
     }
 
     public void Dispose()

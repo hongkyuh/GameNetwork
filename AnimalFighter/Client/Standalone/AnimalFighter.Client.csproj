@@ -16,7 +16,9 @@
     <Compile Include="../Assets/Scripts/IceArt.cs" Link="IceArt.cs" />
     <Compile Include="../Assets/Scripts/ArenaTiles.cs" Link="ArenaTiles.cs" />
     <Compile Include="../Assets/Scripts/CombatFeedback.cs" Link="CombatFeedback.cs" />
+    <Compile Include="../Assets/Scripts/RoundDisplay.cs" Link="RoundDisplay.cs" />
     <Compile Include="../Assets/Scripts/CharacterArt.cs" Link="CharacterArt.cs" />
     <EmbeddedResource Include="../Assets/Resources/Hit.wav" LogicalName="AnimalFighter.Hit.wav" />
+    <EmbeddedResource Include="../Assets/Resources/Knockout.wav" LogicalName="AnimalFighter.Knockout.wav" />
   </ItemGroup>
 </Project>

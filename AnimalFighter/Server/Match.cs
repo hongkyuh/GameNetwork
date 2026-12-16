@@ -24,16 +24,17 @@ public sealed class Match
     private const int BuffTicks = 5 * TicksPerSecond;
     private const float PickupRange = 0.7f;
     private static readonly string[] ItemKinds = { "heal", "speed", "rapid", "large" };
-    private static readonly Vector2[] Starts =
-    {
-        new(-6, -3), new(6, -3), new(-6, 3), new(6, 3)
-    };
+    // 어느 자리에서 시작해도 자기장 중심까지의 거리가 같다.
+    private static readonly Vector2[] Starts = [new(-5.4f, -4.7f), new(6.5f, -3), new(-6.5f, 3), new(5.4f, 4.7f)];
+    private static readonly Vector2[] IceStarts = [new(-3.25f, -4.75f), new(4.75f, -3.25f), new(-4.75f, 3.25f), new(3.25f, 4.75f)];
 
     private sealed class Fighter
     {
         public int Id, Slot, Hp = 100, Kills, LastSeq = -1, OutTick = -1;
         public int SpeedUntil, RapidUntil, LargeUntil;
         public float LastShot = -30;
+        public int ShotTick;
+        public Vector2 ShotDirection;
         public string Name = "";
         public string Character = "fox";
         public int RestTicks;
@@ -82,6 +83,8 @@ public sealed class Match
     public string MatchId { get; }
     public string MapId { get; }
     public int Tick { get; private set; }
+    private int countdownTicks;
+    public int Countdown => (countdownTicks + TicksPerSecond - 1) / TicksPerSecond;
     public int Remaining => (EndTick - Tick + TicksPerSecond - 1) / TicksPerSecond;
     public bool Sudden => Tick >= SuddenTick;
     private const float TrainHalfHeight = .8f;
@@ -90,7 +93,7 @@ public sealed class Match
     public float SafeRadius => MapId == Storm.Id && Sudden
         ? 12f * Math.Max(0, StormClosedTick - Tick) / (StormClosedTick - SuddenTick) : -1;
     public string Outcome { get; private set; } = "";
-    internal DateTime StartedUtc { get; } = DateTime.UtcNow;
+    internal DateTime StartedUtc { get; private set; } = DateTime.UtcNow;
     internal DateTime FinishedUtc { get; private set; }
     internal string EndReason { get; private set; } = "";
     internal Dictionary<int, string> PlayerIds { get; } = new();
@@ -98,11 +101,13 @@ public sealed class Match
     public bool Finished => Outcome.Length != 0;
     public List<ResultView> Results { get; } = new();
     public List<HitEvent> HitsThisTick { get; } = new();
+    public List<Elimination> EliminationsThisTick { get; } = new();
 
     public List<PlayerView> Players => fighters.Values.Select(p => new PlayerView
     {
         Id = p.Id, Slot = p.Slot, Name = p.Name, X = p.Position.X, Y = p.Position.Y,
         Character = p.Character, Guarded = p.Guarded,
+        Kills = p.Kills, ShotTick = p.ShotTick, ShotDx = (int)p.ShotDirection.X, ShotDy = (int)p.ShotDirection.Y,
         Hp = p.Hp, Alive = p.Alive, Ready = true, Dx = (int)p.Facing.X, Dy = (int)p.Facing.Y,
         SpeedTicks = p.Alive ? Math.Max(0, p.SpeedUntil - Tick) : 0,
         RapidTicks = p.Alive ? Math.Max(0, p.RapidUntil - Tick) : 0,
@@ -137,16 +142,23 @@ public sealed class Match
         {
             var (id, name, character, slot) = roster[i];
             if (!IsCharacter(character)) throw new ArgumentException("등록되지 않은 캐릭터입니다.", nameof(roster));
-            int spawn = map == Railway && roster.Count == 2 && i == 1 ? 3 : i;
-            var position = Starts[spawn];
-            if (ice != null) position = new Vector2(Math.Sign(position.X) * 4, Math.Sign(position.Y) * 4);
+            // 2인전은 맞은편에서, 3~4인전은 서로의 8방향 사선에서 벗어나게 배치한다.
+            var position = roster.Count == 2
+                ? (ice == null ? new Vector2(-6, -3) : IceStarts[0]) * (i == 0 ? 1 : -1)
+                : (ice == null ? Starts : IceStarts)[i];
             fighters.Add(id, new Fighter { Id = id, Slot = slot, Name = name, Character = character, Position = position });
         }
     }
 
+    internal void BeginCountdown()
+    {
+        if (Tick != 0 || Countdown > 0) throw new InvalidOperationException("이미 시작된 경기입니다.");
+        countdownTicks = 3 * TicksPerSecond;
+    }
+
     public void Input(int id, int seq, int dx, int dy, bool fire)
     {
-        if (Finished || !fighters.TryGetValue(id, out var p) || !p.Alive || p.Leaving || seq <= p.LastSeq) return;
+        if (Countdown > 0 || Finished || !fighters.TryGetValue(id, out var p) || !p.Alive || p.Leaving || seq <= p.LastSeq) return;
         p.LastSeq = seq;
         p.Move = new Vector2(Math.Sign(dx), Math.Sign(dy));
         if (p.Move != Vector2.Zero) p.Facing = p.Move;
@@ -162,8 +174,14 @@ public sealed class Match
     public void Step()
     {
         HitsThisTick.Clear();
+        EliminationsThisTick.Clear();
         PickupsThisTick.Clear();
         if (Finished) return;
+        if (countdownTicks > 0)
+        {
+            if (--countdownTicks == 0) StartedUtc = DateTime.UtcNow;
+            return;
+        }
         Tick++;
         if (Tick == SuddenTick) Events.Add(new(Tick, "sudden_death"));
         Train = TrainAtTick();
@@ -184,10 +202,8 @@ public sealed class Match
             if (p.Leaving)
             {
                 p.Left = true;
-                p.OutTick = Tick;
-                p.Hp = 0;
                 Events.Add(new(Tick, "disconnect", p.Id));
-                Events.Add(new(Tick, "elimination", p.Id, Cause: "disconnect"));
+                Eliminate(p, "disconnect");
                 continue;
             }
             if (p.Move != Vector2.Zero)
@@ -200,9 +216,7 @@ public sealed class Match
             {
                 HitsThisTick.Add(new HitEvent { Id = p.Id, X = p.Position.X, Y = p.Position.Y, Damage = p.Hp, Knockout = true });
                 Events.Add(new(Tick, "hit", p.Id, Damage: p.Hp, Hp: 0, Cause: "ice"));
-                Events.Add(new(Tick, "elimination", p.Id, Cause: "ice"));
-                p.Hp = 0;
-                p.OutTick = Tick;
+                Eliminate(p, "ice");
                 continue;
             }
             if (p.Character == "turtle")
@@ -222,6 +236,8 @@ public sealed class Match
             {
                 // 서든데스 속사는 4.5틱 간격이므로 연사 중 남은 반 틱을 다음 발에 반영한다.
                 p.LastShot = Tick - nextShot < 1 ? nextShot : Tick;
+                p.ShotTick = Tick;
+                p.ShotDirection = p.Facing;
                 shots.Add(new Shot
                 {
                     Id = ++nextShotId, Owner = p.Id, Position = p.Position,
@@ -434,6 +450,15 @@ public sealed class Match
         return radius == 0 || (radius > 0 && position.LengthSquared() > radius * radius);
     }
 
+    private void Eliminate(Fighter p, string cause, int? killer = null)
+    {
+        p.OutTick = Tick;
+        p.Hp = 0;
+        if (killer.HasValue) fighters[killer.Value].Kills++;
+        EliminationsThisTick.Add(new(p.Id, killer ?? 0, cause, p.Position.X, p.Position.Y));
+        Events.Add(new(Tick, "elimination", p.Id, killer, Cause: cause));
+    }
+
     private void ApplyDamage()
     {
         // 남은 5초부터 1초까지 한 번씩만 적용하고 종료 시각에는 중복으로 깎지 않는다.
@@ -445,6 +470,7 @@ public sealed class Match
             int block = p.Guarded && p.Hits.Count > 0 ? 10 : 0;
             if (block > 0) p.RestTicks = 0;
             int? killer = null;
+            int[] attackers = [];
             string cause = "shot";
             if (TouchesTrain(p.Position))
             {
@@ -456,18 +482,17 @@ public sealed class Match
             {
                 // 동시 피격은 기여도가 높은 순서로 기록하고 방어는 한 번만 적용한다.
                 var hits = p.Hits.OrderByDescending(x => x.Value).ThenBy(x => x.Key).ToArray();
+                var credited = new List<int>();
                 foreach (var hit in hits)
                 {
                     int lost = Math.Min(p.Hp, hit.Value - block);
+                    if (lost > 0) credited.Add(hit.Key);
                     block = 0;
                     p.Hp -= lost;
                     Events.Add(new(Tick, "hit", p.Id, hit.Key, lost, p.Hp, cause));
                 }
-                if (p.Hp == 0)
-                {
-                    killer = hits[0].Key;
-                    fighters[killer.Value].Kills++;
-                }
+                attackers = credited.ToArray();
+                if (p.Hp == 0) killer = hits[0].Key;
             }
             if (p.Hp > 0 && damageTick && InStorm(p.Position))
             {
@@ -480,13 +505,10 @@ public sealed class Match
             if (before == p.Hp) continue;
             HitsThisTick.Add(new HitEvent
             {
-                Id = p.Id, Damage = before - p.Hp, X = p.Position.X, Y = p.Position.Y, Knockout = p.Hp == 0
+                Id = p.Id, Damage = before - p.Hp, X = p.Position.X, Y = p.Position.Y, Knockout = p.Hp == 0,
+                Attackers = attackers
             });
-            if (p.Hp == 0)
-            {
-                p.OutTick = Tick;
-                Events.Add(new(Tick, "elimination", p.Id, killer, Cause: cause));
-            }
+            if (p.Hp == 0) Eliminate(p, cause, killer);
         }
     }
 
@@ -510,13 +532,14 @@ public sealed class Match
             var p = order[i];
             if (i > 0 && Standing(p) != Standing(order[i - 1])) rank = i + 1;
             int bonus = Outcome == "WIN" && rank == 1 ? 30 : 0;
+            int killPoints = p.Left || allLeft ? 0 : 10 * p.Kills;
             Results.Add(new ResultView
             {
                 Id = p.Id, Slot = p.Slot, Name = p.Name, Character = p.Character, Rank = allLeft ? 0 : rank,
                 Kills = p.Kills, Hp = p.Hp, Left = p.Left,
                 OutTick = p.OutTick,
                 EliminationOrder = p.Alive ? 0 : 1 + order.Count(other => !other.Alive && other.OutTick < p.OutTick),
-                Points = p.Left || allLeft ? 0 : 10 * p.Kills + bonus
+                KillPoints = killPoints, WinBonus = bonus, Points = killPoints + bonus
             });
         }
     }

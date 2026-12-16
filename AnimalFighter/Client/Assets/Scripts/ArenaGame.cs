@@ -25,9 +25,9 @@ namespace AnimalFighter.Client
         Packet profile;
         readonly LobbyProfile board = new LobbyProfile();
         int me, required = 2, capacity = 4, lastTick = -1, sequence, remaining = 120, tcpPort, udpPort;
-        bool connecting, sudden, readyPending;
+        bool connecting, sudden, readyPending, startCancelled;
         float nextInput, safeRadius = -1;
-        float resultAt = -1, lastKnockout = -1;
+        float resultAt = -1, resultStarted;
         int lastHitTick = -1, lastPickupTick = -1;
         readonly CombatFeedback feedback = new CombatFeedback();
         static readonly Color Ember = new Color32(255, 112, 68, 255);
@@ -56,6 +56,7 @@ namespace AnimalFighter.Client
         readonly Texture2D[] scarves = new Texture2D[4];
         readonly PlayerTags tags = new PlayerTags();
         AudioSource hitAudio;
+        AudioClip knockoutClip;
         readonly Dictionary<string, Texture2D> characters = new Dictionary<string, Texture2D>();
         readonly Dictionary<string, Texture2D> hitSprites = new Dictionary<string, Texture2D>();
         GUIStyle label, edit;
@@ -87,6 +88,7 @@ namespace AnimalFighter.Client
             hitAudio.playOnAwake = false;
             hitAudio.volume = .65f;
             hitAudio.clip = Resources.Load<AudioClip>("Hit");
+            knockoutClip = Resources.Load<AudioClip>("Knockout");
             nickname = Arg("-nick", "여우" + Guid.NewGuid().ToString("N").Substring(0, 4));
             host = Arg("-host", "127.0.0.1");
             if (!int.TryParse(Arg("-tcp", "7777"), out tcpPort))
@@ -136,6 +138,7 @@ namespace AnimalFighter.Client
 
         void Leave(string reason)
         {
+            startCancelled = false;
             profileOpen = false;
             profile = null;
             net?.Dispose();
@@ -147,7 +150,7 @@ namespace AnimalFighter.Client
             readyPending = false;
             feedback.Reset();
             collected.Clear();
-            resultAt = lastKnockout = -1;
+            resultAt = -1;
             page = Page.Connect;
             note = reason;
         }
@@ -178,6 +181,7 @@ namespace AnimalFighter.Client
             {
                 if (now >= resultAt)
                 {
+                    resultStarted = now;
                     page = Page.Result;
                     resultAt = -1;
                 }
@@ -209,7 +213,7 @@ namespace AnimalFighter.Client
                 positions[p.Id] = positions.TryGetValue(p.Id, out var old) ? Vector2.Lerp(old, target, 1f - Mathf.Exp(-25f * Time.unscaledDeltaTime)) : target;
             }
 
-            if (Time.unscaledTime < nextInput)
+            if (feedback.Countdown > 0 || Time.unscaledTime < nextInput)
                 return;
             nextInput = Time.unscaledTime + 1f / 30f;
             int dx = 0, dy = 0;
@@ -250,8 +254,17 @@ namespace AnimalFighter.Client
                     required = packet.Required;
                     capacity = Mathf.Max(required, packet.Capacity);
                     readyPending = false;
-                    note = "";
+                    if (!startCancelled) note = "";
+                    startCancelled = false;
                     break;
+                case "cancelStart":
+                    if (page != Page.Play || packet.MatchId != matchId || feedback.Countdown == 0) return;
+                    page = Page.Lobby;
+                    startCancelled = true;
+                    note = packet.Message;
+                    feedback.Reset();
+                    break;
+                case "countdown":
                 case "start":
                     profileOpen = false;
                     maps.Close();
@@ -271,8 +284,8 @@ namespace AnimalFighter.Client
                     nextInput = 0;
                     safeRadius = -1;
                     sudden = false;
-                    feedback.Reset();
-                    resultAt = lastKnockout = -1;
+                    feedback.Reset(packet.Countdown, Time.unscaledTime);
+                    resultAt = -1;
                     lastHitTick = -1;
                     bullets = Array.Empty<Bullet>();
                     positions.Clear();
@@ -287,16 +300,14 @@ namespace AnimalFighter.Client
                     break;
                 case "hit":
                     if (packet.MatchId != matchId || page != Page.Play || resultAt >= 0 ||
-                        packet.Tick <= lastHitTick || packet.Hits == null || packet.Hits.Length == 0)
+                        packet.Tick <= lastHitTick || packet.Hits == null)
                         return;
                     lastHitTick = packet.Tick;
-                    if (Application.isFocused && hitAudio.clip != null)
-                        hitAudio.Play();
-                    foreach (var hit in packet.Hits)
+                    bool scored = feedback.Record(packet, players, me, Time.unscaledTime);
+                    if (Application.isFocused)
                     {
-                        feedback.Hit(hit, Time.unscaledTime);
-                        if (hit.Knockout)
-                            lastKnockout = Time.unscaledTime;
+                        if (scored && knockoutClip != null) hitAudio.PlayOneShot(knockoutClip);
+                        else if (packet.Hits.Length > 0 && hitAudio.clip != null) hitAudio.Play();
                     }
                     break;
                 case "end":
@@ -307,7 +318,7 @@ namespace AnimalFighter.Client
                     safeRadius = packet.SafeRadius;
                     remaining = packet.Remaining;
                     outcome = packet.Outcome;
-                    if (lastKnockout >= 0 && Time.unscaledTime < lastKnockout + .30f)
+                    if (Time.unscaledTime < feedback.ShowUntil)
                     {
                         foreach (var score in scores)
                         {
@@ -316,10 +327,13 @@ namespace AnimalFighter.Client
                             player.Hp = score.Hp;
                             player.Alive = score.Hp > 0 && !score.Left;
                         }
-                        resultAt = lastKnockout + .30f;
+                        resultAt = (float)feedback.ShowUntil;
                     }
                     else
+                    {
+                        resultStarted = Time.unscaledTime;
                         page = Page.Result;
+                    }
                     break;
                 case "error":
                     if (me == 0)
@@ -682,6 +696,7 @@ namespace AnimalFighter.Client
 
         void DrawMatch()
         {
+            var ui = RoundUI();
             float now = Time.unscaledTime;
             float pulse = feedback.Pulse(now, remaining);
             Color warning = Color.Lerp(Ember, Honey, pulse);
@@ -715,6 +730,7 @@ namespace AnimalFighter.Client
                 Box(bar, outside ? Tint(0x9C3958) : Tint(0x4E3A76));
                 Text(bar, FieldArt.StormLabel(safeRadius, remaining, outside), 20, Color.white, true, TextAnchor.MiddleCenter);
             }
+            ui.DrawNotices(feedback, now);
             foreach (var item in items)
             {
                 if (!itemIcons.TryGetValue(item.Kind, out var icon))
@@ -749,6 +765,7 @@ namespace AnimalFighter.Client
                 DrawAvatar(new Rect(center.x - 22, center.y - 25, 44, 44), sprite, p.Slot);
                 Vector2 dir = new Vector2(p.Dx, -p.Dy).normalized;
                 Box(new Rect(center.x + dir.x * 21 - 2, center.y + dir.y * 21 - 2, 5, 5), p.Id == me ? Honey : Cream);
+                if (resultAt < 0) ui.Flash(p, center.x, center.y, lastTick);
                 Box(new Rect(center.x - 19, center.y - 32, 38, 5), Ink);
                 Box(new Rect(center.x - 18, center.y - 31, 36 * Mathf.Clamp01(p.Hp / 100f), 3), PlayerColor(p.Slot));
                 tags.Add(p, p.Id == me, center.x, center.y, label.CalcSize(new GUIContent(p.Name)).x);
@@ -765,7 +782,12 @@ namespace AnimalFighter.Client
             }
 
             DrawPickups(now);
-            DrawImpacts(now);
+            foreach (var notice in feedback.Notices)
+            {
+                var at = Point(notice.Event.X, notice.Event.Y);
+                ui.Burst(notice, now, at.x, at.y);
+            }
+            DrawImpacts(now, ui);
             float intro = feedback.Intro(now);
             if (sudden && intro > 0)
             {
@@ -779,9 +801,10 @@ namespace AnimalFighter.Client
 
             int hp = mine?.Hp ?? 0;
             if (mine?.Alive == true) DrawBuffs(mine);
-            string status = hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중";
+            string status = resultAt >= 0 ? "경기 종료" : hp > 0 ? "내 체력   " + hp : "탈락 · 관전 중";
             Text(new Rect(65, 592, 370, 36), status, 20, hp > 0 ? Cream : Honey, true);
-            Text(new Rect(481, 592, 414, 36), "생존   " + tags.Count + " / " + players.Length, 19, Fog, false, TextAnchor.MiddleRight);
+            Text(new Rect(800, 590, 106, 44), "생존  " + tags.Count + "/" + players.Length, 17, Fog, true, TextAnchor.MiddleCenter);
+            ui.Hud(feedback, mine?.Kills ?? 0, now);
         }
 
         void DrawBuffs(Player player)
@@ -845,7 +868,7 @@ namespace AnimalFighter.Client
             }
         }
 
-        void DrawImpacts(float now)
+        void DrawImpacts(float now, RoundDisplay ui)
         {
             float local = 0;
             foreach (var impact in feedback.Impacts)
@@ -875,6 +898,7 @@ namespace AnimalFighter.Client
                 string number = "-" + impact.Damage;
                 Text(new Rect(x + 1, y + 2, 90, 30), number, 21, Opacity(Ink, alpha), true, TextAnchor.MiddleCenter);
                 Text(new Rect(x, y, 90, 30), number, 21, Opacity(tint, alpha), true, TextAnchor.MiddleCenter);
+                if (impact.MyHit) ui.HitMarker(center.x, center.y, age, impact.Knockout);
             }
             if (local <= 0) return;
             Color edge = Opacity(Ember, local);
@@ -886,42 +910,21 @@ namespace AnimalFighter.Client
             }
         }
 
+        RoundDisplay RoundUI() => new RoundDisplay(
+            (x, y, w, h, rgb, alpha) => Box(new Rect(x, y, w, h), Opacity(Tint(rgb), alpha)),
+            (value, x, y, w, h, size, rgb, bold, center, alpha) =>
+                Text(new Rect(x, y, w, h), value, size, Opacity(Tint(rgb), alpha), bold,
+                    center ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft),
+            (s, x, y, size) => DrawAvatar(new Rect(x, y, size, size), characters[CharacterId(s.Character)], s.Slot));
+
         void DrawResult()
         {
-            Title("경기 결과");
-            string name = "";
-            foreach (var score in scores)
-                if (score.Rank == 1)
-                {
-                    name = score.Name;
-                    break;
-                }
-
-            string heading = outcome == "DRAW" ? "무승부" : outcome == "VOID" ? "경기 무효" : name + " 승리";
-            Text(new Rect(53, 117, 840, 75), heading, 47, Honey, true);
-            Text(new Rect(60, 205, 380, 32), "순위      참가자", 17, Fog);
-            Text(new Rect(445, 205, 439, 32), "처치         남은 체력        획득 점수", 16, Fog, false, TextAnchor.MiddleRight);
-            for (int i = 0; i < scores.Length; i++)
-            {
-                var s = scores[i];
-                float y = 246 + i * 51;
-                Box(new Rect(54, y, 850, 45), Pine);
-                Text(new Rect(65, y, 55, 45), s.Rank > 0 ? s.Rank + "위" : "—", 18, Cream, true);
-                DrawNumber(s.Slot, 127, y + 10, 25);
-                DrawAvatar(new Rect(164, y + 4, 37, 37), characters[CharacterId(s.Character)], s.Slot);
-                Text(new Rect(209, y, 311, 45), s.Name + (s.Id == me ? " (나)" : "") + (s.Left ? " · 이탈" : ""), 18, s.Id == me ? Honey : Cream);
-                Text(new Rect(530, y, 86, 45), s.Kills.ToString(), 18, Cream, false, TextAnchor.MiddleRight);
-                Text(new Rect(664, y, 84, 45), s.Hp.ToString(), 18, Cream, false, TextAnchor.MiddleRight);
-                Text(new Rect(776, y, 107, 45), "+" + s.Points, 20, Leaf, true, TextAnchor.MiddleRight);
-            }
-
-            if (Button(new Rect(551, 516, 353, 57), "대기실로"))
+            RoundUI().Results(scores, me, outcome, feedback, Time.unscaledTime, resultStarted);
+            if (Button(new Rect(556, 509, 340, 52), "대기실로"))
             {
                 page = Page.Lobby;
                 note = "";
             }
-
-            Controls();
         }
     }
 }
